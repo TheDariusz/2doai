@@ -14,5 +14,9 @@
  * {@code log.atInfo().addKeyValue("event", "heartbeat").log("heartbeat")}. Alert rules key on
  * {@code event}; a {@code user_id} is the account's UUID, never an address, a name or anything a
  * user typed.
+ *
+ * <p>Memory (DEV-65): {@code MemoryProbe} is the port that reads the JVM's and the machine's memory
+ * figures; {@code Heartbeat} carries them every five minutes and {@code NativeMemoryReport} adds the
+ * live heap and the Native Memory Tracking split once an hour, so the memory curve is a Loki query.
  */
 package com.thedariusz.todoai.observability;

@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   The only logging configuration (no logging.* keys in application.properties). Every run logs to
-  the console exactly as Spring Boot's default does; the prod profile, switched on by fly.toml and
+  the console in Spring Boot's default pattern plus the line's key-value pairs (CONSOLE_LOG_PATTERN
+  below; a logging.pattern.console key would be ignored); the prod profile, switched on by fly.toml and
   by nothing else, also ships every line to Grafana Cloud Loki (logback-loki.xml). Tests and CI
   never run as prod, so they never reach Loki (LoggingProfileTest).
 -->
 <configuration>
 	<include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+	<!-- Boot's default console pattern with the line's key-value pairs added before the newline, so
+	     `fly logs` and `docker logs` show the heartbeat's memory figures, not only "heartbeat". Loki
+	     already gets the same pairs as JSON keys, so nothing new leaves the machine. The %replace
+	     drops the separating space on a line that carries no pairs. -->
+	<property name="CONSOLE_LOG_PATTERN" value="%clr(%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd'T'HH:mm:ss.SSSXXX}}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}){} %clr(${PID:-}){magenta} %clr(--- %esb(){APPLICATION_NAME}%esb{APPLICATION_GROUP}[%15.15t] ${LOG_CORRELATION_PATTERN:-}){faint}%clr(%-40.40logger{39}){cyan} %clr(:){faint} %m%replace( %kvp){'^ $', ''}%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}"/>
 	<include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 
 	<springProfile name="prod">

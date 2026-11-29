@@ -836,8 +836,10 @@ flowchart LR
     produce one.</dd>
     <dt>Heartbeat</dt>
     <dd>The <code>event=heartbeat</code> line written every five minutes on the scheduler thread.
-    Nobody reads it; its <em>absence</em> for fifteen minutes is the alert that the app has gone
-    quiet.</dd>
+    Its <em>absence</em> for fifteen minutes is the alert that the app has gone quiet. Since DEV-65 it
+    also carries the memory curve — heap, non-heap pools, threads, the process's resident set, the
+    machine's available memory, swap and memory-pressure stall time — as numeric key-value pairs, a
+    figure that cannot be read left out rather than sent as zero.</dd>
   </dl>
 
   <h3>Architectural roles</h3>
@@ -1993,6 +1995,25 @@ classDiagram
   for <code>AFTER_COMMIT</code>. <code>Heartbeat</code> shares Boot's single scheduler thread with the
   rhythm's tick; a long fire makes a beat late rather than lost, and the fifteen-minute absence rule
   tolerates one late beat.</p>
+  <p><strong>Memory on the heartbeat (DEV-65).</strong> The production machine froze every one to two
+  days because the JVM was allowed more memory than the machine has, so the memory curve now rides on
+  lines that already reach Loki. <code>MemoryProbe</code> is the port; <code>SystemMemoryProbe</code>
+  joins its two adapters — <code>JvmMemoryProbe</code> (management beans: heap, metaspace, code cache,
+  direct buffers, threads) and <code>ProcMemoryProbe</code> (Linux <code>/proc</code>: resident set split
+  into anonymous and file pages, swap, the machine's <code>MemAvailable</code>, and the
+  <code>full avg60</code> memory-pressure figure). Off Linux the OS half is empty and its keys are
+  simply absent; a probe that fails outright costs the figures, never the beat, and logs one WARN
+  when it starts failing (not on every beat) so a memory alert gone quiet has a stated cause.
+  <code>NativeMemoryReport</code> writes <code>event=nmt_summary</code> once an hour: heap used right
+  after a full collection it forces itself (<code>heap_live_mb</code>, the leak signal — under SerialGC
+  nothing cheaper measures the live set) and the committed size of every Native Memory Tracking
+  category, read in-process because the runtime image has no <code>jcmd</code>. The forced collection
+  is an accepted trade-off: with heap pages in swap it reads them back first and can stall the shared
+  scheduler thread for seconds, but skipping it under pressure would drop the live-heap sample from the
+  very hours the leak question is about.
+  <code>psi_full_avg60</code> reaches Loki as a quoted decimal (loki4j writes only integers as JSON
+  numbers); LogQL's <code>| json | unwrap</code> parses it all the same. The console pattern carries the same
+  pairs, so <code>fly logs</code> shows the figures when Loki cannot.</p>
   <pre class="mermaid">
 classDiagram
   class RegistrationAuditLogger {
@@ -2001,7 +2022,32 @@ classDiagram
   }
   class Heartbeat {
     &lt;&lt;inbound adapter / clock&gt;&gt;
-    +beat() @Scheduled every 5 minutes — event=heartbeat
+    +beat() @Scheduled every 5 minutes — event=heartbeat + memory figures
+  }
+  class NativeMemoryReport {
+    &lt;&lt;inbound adapter / clock&gt;&gt;
+    +report() @Scheduled hourly — event=nmt_summary, heap_live_mb, nmt_*_mb
+  }
+  class MemoryProbe {
+    &lt;&lt;port contract&gt;&gt;
+    +read() MemorySnapshot
+  }
+  class MemorySnapshot {
+    &lt;&lt;value object&gt;&gt;
+    Jvm jvm — heap, non-heap, metaspace, code cache, direct, threads
+    Os os — rss, rss anon and file, swap, MemAvailable, PSI full avg60, each optional
+  }
+  class SystemMemoryProbe {
+    &lt;&lt;outbound adapter&gt;&gt;
+    +read() JVM half plus OS half
+  }
+  class JvmMemoryProbe {
+    &lt;&lt;outbound adapter&gt;&gt;
+    platform management beans
+  }
+  class ProcMemoryProbe {
+    &lt;&lt;outbound adapter&gt;&gt;
+    /proc self/status, meminfo, pressure/memory — empty off Linux
   }
   class FailSafeLokiAppender {
     &lt;&lt;infrastructure configuration&gt;&gt;
@@ -2028,6 +2074,12 @@ classDiagram
     the msg key — message, then the stack trace
   }
   EmailVerificationService ..> RegistrationAuditLogger : UserVerified, after the commit
+  MemoryProbe &lt;|.. SystemMemoryProbe
+  SystemMemoryProbe --> JvmMemoryProbe
+  SystemMemoryProbe --> ProcMemoryProbe
+  Heartbeat --> MemoryProbe : every beat
+  NativeMemoryReport --> MemoryProbe : rss anon, swap
+  MemoryProbe ..> MemorySnapshot
   </pre>
 
   <h3>ai + ai/memory</h3>

@@ -7,6 +7,10 @@
 
 app = "2doai"
 primary_region = "ams"
+# Swap is a buffer, not capacity (DEV-65): memory pressure degrades into slowness instead of the
+# kernel freezing the JVM. Sustained swap use means the memory budget is wrong — re-measure.
+# Top-level key, not a [[vm]] field.
+swap_size_mb = 512
 
 [env]
   SPRING_PROFILES_ACTIVE = "prod"   # enables the Loki appender in logback-spring.xml, nothing else
@@ -39,3 +43,11 @@ primary_region = "ams"
 [[vm]]
   size = "shared-cpu-1x"
   memory = "512mb"                # pinned so a redeploy can't silently revert to 256MB
+
+# Load-bearing (DEV-65): every self-heal is a non-zero exit that this policy turns into a restart —
+# -XX:+ExitOnOutOfMemoryError (exit 3) and, from deploy 2, the memory watchdog (exit 70). Declared here, not left to
+# live machine state, for the same reason [[vm]] memory is. Each such exit spends one retry.
+[[restart]]
+  policy = "on-failure"
+  retries = 10
+  processes = ["app"]

@@ -48,6 +48,32 @@ jobs:
             backend/fly.toml \
             || { echo "::error file=backend/fly.toml::no 'memory' declared under a [[vm]] section"; exit 1; }
 
+      - name: fly.toml declares swap
+        # DEV-65: swap turns memory pressure into slowness instead of a frozen machine.
+        # Top-level key (before the first [section]), not a [[vm]] field.
+        run: |
+          awk '/^\[/{exit} /^[[:space:]]*swap_size_mb[[:space:]]*=[[:space:]]*[1-9]/{ok=1} END{exit !ok}' \
+            backend/fly.toml \
+            || { echo "::error file=backend/fly.toml::no top-level 'swap_size_mb' declared"; exit 1; }
+
+      - name: fly.toml declares the on-failure restart policy
+        # DEV-65: ExitOnOutOfMemoryError (and, from deploy 2, the memory watchdog) recover by exiting non-zero;
+        # only this policy turns that exit into a restart.
+        run: |
+          awk '/^\[\[restart\]\]/{r=1;next} /^\[/{r=0} r && /^[[:space:]]*policy[[:space:]]*=[[:space:]]*"on-failure"/{ok=1} END{exit !ok}' \
+            backend/fly.toml \
+            || { echo "::error file=backend/fly.toml::no [[restart]] section with policy = \"on-failure\""; exit 1; }
+
+      - name: Dockerfile caps the heap and exits on OutOfMemoryError
+        # DEV-65: a percentage-sized heap overcommitted the 512 MB machine; a fixed -Xmx is the budget,
+        # and ExitOnOutOfMemoryError makes a Java OOM restart the app instead of leaving it half-alive.
+        run: |
+          entry=$(grep '^ENTRYPOINT' backend/Dockerfile)
+          for flag in '"-Xmx' '"-XX:+ExitOnOutOfMemoryError"'; do
+            printf '%s' "$entry" | grep -qF -- "$flag" \
+              || { echo "::error file=backend/Dockerfile::ENTRYPOINT lacks $flag"; exit 1; }
+          done
+
       # Not the only secret scanning any more — the repo went public 2026-08-03,
       # which made GitHub's own secret scanning + push protection free, and both
       # are now on. Keep this pass anyway: GitHub's is preventive but limited to
