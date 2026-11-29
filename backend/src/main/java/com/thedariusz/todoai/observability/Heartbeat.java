@@ -16,7 +16,9 @@ import org.springframework.stereotype.Component;
  * {@code snake_case} key-value pairs ({@code heap_used_mb}, {@code rss_mb}, {@code mem_available_mb},
  * {@code psi_full_avg60}, …), so the curve is a Loki query, not a shell session on the machine. A
  * figure that cannot be read is left out, never sent as zero, and a probe that fails outright costs
- * the figures, never the beat — the silence alert must not fire because {@code /proc} misbehaved.
+ * the figures, never the beat — the silence alert must not fire because {@code /proc} misbehaved. The
+ * failure itself is not silent: {@link ProbeOutage} logs one WARN per outage, so a memory alert that
+ * went quiet for lack of data has a stated cause.
  *
  * <p><b>Late, not lost.</b> It shares Spring Boot's single scheduler thread with
  * {@code ProposalScheduler}'s tick. A long fire (a model call plus SMTP) delays the next beat until
@@ -30,6 +32,8 @@ public class Heartbeat {
 	private static final Logger log = LoggerFactory.getLogger(Heartbeat.class);
 
 	private final MemoryProbe memory;
+
+	private final ProbeOutage outage = new ProbeOutage(log, "Heartbeat memory probe");
 
 	public Heartbeat(MemoryProbe memory) {
 		this.memory = memory;
@@ -55,9 +59,11 @@ public class Heartbeat {
 			os.memAvailable().ifPresent(v -> line.addKeyValue("mem_available_mb", v));
 			os.swapUsed().ifPresent(v -> line.addKeyValue("swap_used_mb", v));
 			os.psiFullAvg60().ifPresent(v -> line.addKeyValue("psi_full_avg60", v));
+			outage.recovered();
 		}
 		catch (RuntimeException e) {
 			// The figures are lost for this beat; the beat itself is not.
+			outage.failed(e);
 		}
 		line.log("heartbeat");
 	}

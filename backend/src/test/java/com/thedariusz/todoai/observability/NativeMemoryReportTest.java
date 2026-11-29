@@ -69,6 +69,25 @@ class NativeMemoryReportTest {
 	}
 
 	@Test
+	void aFailingProbeWarnsOncePerOutageAndKeepsTheLine() {
+		NativeMemoryReport report = new NativeMemoryReport(() -> {
+			throw new IllegalStateException("/proc gone");
+		}, new FakeDiagnostics(new ArrayList<>(), ""));
+
+		List<ILoggingEvent> events = captured(() -> {
+			report.report();
+			report.report();
+		});
+
+		assertThat(events).filteredOn(e -> e.getLevel() == Level.INFO)
+			.hasSize(2)
+			.allSatisfy(e -> assertThat(HeartbeatTest.keyValues(e)).containsEntry("heap_live_mb", 42L));
+		assertThat(events).filteredOn(e -> e.getLevel() == Level.WARN)
+			.singleElement()
+			.satisfies(e -> assertThat(e.getFormattedMessage()).contains("IllegalStateException", "/proc gone"));
+	}
+
+	@Test
 	void reportsHourlyStartingAnHourAfterBoot() throws NoSuchMethodException {
 		Scheduled scheduled = NativeMemoryReport.class.getDeclaredMethod("report").getAnnotation(Scheduled.class);
 
@@ -77,18 +96,24 @@ class NativeMemoryReportTest {
 	}
 
 	private static ILoggingEvent report(NativeMemoryReport.Diagnostics diagnostics) {
+		List<ILoggingEvent> events = captured(
+				() -> new NativeMemoryReport(() -> new MemorySnapshot(HeartbeatTest.JVM, OS), diagnostics).report());
+		assertThat(events).hasSize(1);
+		return events.getFirst();
+	}
+
+	private static List<ILoggingEvent> captured(Runnable action) {
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		Logger logger = (Logger) LoggerFactory.getLogger(NativeMemoryReport.class);
 		logger.addAppender(appender);
 		appender.start();
 		try {
-			new NativeMemoryReport(() -> new MemorySnapshot(HeartbeatTest.JVM, OS), diagnostics).report();
+			action.run();
 		}
 		finally {
 			logger.detachAppender(appender);
 		}
-		assertThat(appender.list).hasSize(1);
-		return appender.list.getFirst();
+		return appender.list;
 	}
 
 	private static String capturedSummary() throws IOException {

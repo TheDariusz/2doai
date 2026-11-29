@@ -27,6 +27,15 @@ import org.springframework.stereotype.Component;
  * app for about a tenth of a second once an hour. Read its trend over hours, not one sample: a steady
  * climb is a leak, a flat line is not.
  *
+ * <p><b>Accepted trade-off: the collection under swap.</b> A full collection touches every page of the
+ * heap, so heap pages already swapped out (the machine has 512 MB of swap) are read back first, and the
+ * pause can stretch from a tenth of a second to seconds — on the scheduler thread the heartbeat and
+ * {@code ProposalScheduler} share, at the moment memory is already tight. It is not skipped under
+ * pressure: that would drop the {@code heap_live_mb} sample from exactly the hours the leak question is
+ * about. A late heartbeat is tolerated (see {@link Heartbeat}); a stall long enough to miss two beats
+ * would fire the silence alert, which is the right signal for a machine in that state. Revisit if the
+ * {@code nmt_summary} lines show {@code vm_swap_mb} well above zero as a matter of course.
+ *
  * <p><b>Native memory.</b> {@code nmt_<category>_mb} per Native Memory Tracking category (lower-cased,
  * non-alphanumerics to {@code _}) plus {@code nmt_total_committed_mb}, all committed, from the
  * {@code vmNativeMemory} diagnostic command. It needs {@code -XX:NativeMemoryTracking=summary}
@@ -61,6 +70,8 @@ public class NativeMemoryReport {
 
 	private final Diagnostics diagnostics;
 
+	private final ProbeOutage outage = new ProbeOutage(log, "Native memory report's memory probe");
+
 	@Autowired
 	public NativeMemoryReport(MemoryProbe memory) {
 		this(memory, new PlatformDiagnostics());
@@ -82,9 +93,11 @@ public class NativeMemoryReport {
 			MemorySnapshot.Os os = memory.read().os();
 			os.rssAnon().ifPresent(v -> line.addKeyValue("rss_anon_mb", v));
 			os.vmSwap().ifPresent(v -> line.addKeyValue("vm_swap_mb", v));
+			outage.recovered();
 		}
 		catch (RuntimeException e) {
 			// The figures are lost for this hour; the line and the live heap are not.
+			outage.failed(e);
 		}
 		parse(diagnostics.nativeMemorySummary()).forEach(line::addKeyValue);
 		line.log("nmt summary");

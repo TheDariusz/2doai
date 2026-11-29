@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.OptionalDouble;
 import java.util.OptionalLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -68,6 +69,29 @@ class HeartbeatTest {
 	}
 
 	@Test
+	void aFailingProbeWarnsOncePerOutageNotEveryBeat() {
+		AtomicInteger beat = new AtomicInteger();
+		// Fails on beats 1, 2 and 4, recovers on beat 3: two outages.
+		Heartbeat heartbeat = new Heartbeat(() -> {
+			if (beat.incrementAndGet() == 3) {
+				return new MemorySnapshot(JVM, OS);
+			}
+			throw new IllegalStateException("MXBean gone");
+		});
+
+		List<ILoggingEvent> events = captured(() -> {
+			for (int i = 0; i < 4; i++) {
+				heartbeat.beat();
+			}
+		});
+
+		assertThat(events).filteredOn(e -> e.getLevel() == Level.INFO).hasSize(4);
+		assertThat(events).filteredOn(e -> e.getLevel() == Level.WARN)
+			.hasSize(2)
+			.allSatisfy(e -> assertThat(e.getFormattedMessage()).contains("IllegalStateException", "MXBean gone"));
+	}
+
+	@Test
 	void beatIsScheduledEveryFiveMinutes() throws NoSuchMethodException {
 		Scheduled scheduled = Heartbeat.class.getDeclaredMethod("beat").getAnnotation(Scheduled.class);
 
@@ -75,19 +99,27 @@ class HeartbeatTest {
 		assertThat(scheduled.fixedRate()).isEqualTo(300_000);
 	}
 
+	/** The heartbeat line of one beat; a failing probe's WARN is left out, tested on its own above. */
 	private static ILoggingEvent beatWith(Supplier<MemorySnapshot> snapshot) {
+		List<ILoggingEvent> beats = captured(() -> new Heartbeat(snapshot::get).beat()).stream()
+			.filter(e -> e.getLevel() == Level.INFO)
+			.toList();
+		assertThat(beats).hasSize(1);
+		return beats.getFirst();
+	}
+
+	private static List<ILoggingEvent> captured(Runnable action) {
 		ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		Logger logger = (Logger) LoggerFactory.getLogger(Heartbeat.class);
 		logger.addAppender(appender);
 		appender.start();
 		try {
-			new Heartbeat(snapshot::get).beat();
+			action.run();
 		}
 		finally {
 			logger.detachAppender(appender);
 		}
-		assertThat(appender.list).hasSize(1);
-		return appender.list.getFirst();
+		return appender.list;
 	}
 
 	static Map<String, Object> keyValues(ILoggingEvent event) {

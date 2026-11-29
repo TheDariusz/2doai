@@ -83,7 +83,7 @@ The backend shipped to a single 512 MB Fly machine and worked in week one. The f
 | Risk | Source | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | Machine scale-to-zero stops the FR-011 scheduler silently | Pre-mortem / Unknown unknowns | M | H | In `fly.toml`: `auto_stop_machines = "off"` + `[http_service] min_machines_running = 1`; add a startup log line + a liveness check that the scheduler thread is alive |
-| JVM OOM-killed on 512 MB under load | Devil's advocate | M | H | Pin `[[vm]] memory = 512` (start 1024 if AI client is heavy); set `-XX:MaxRAMPercentage=70`; alert on restarts |
+| JVM OOM-killed on 512 MB under load | Devil's advocate | M | H | Pin `[[vm]] memory = 512`; fixed `-Xmx160m` heap ceiling with `-XX:+ExitOnOutOfMemoryError` (never a percentage of RAM: `MaxRAMPercentage=70` froze the machine, DEV-65), swap on the machine, memory figures on every heartbeat; alert on restarts |
 | `fly.toml` memory silently reverts to 256 MB on redeploy | Unknown unknowns | M | H | Always declare `[[vm]] memory` in `fly.toml`; never rely solely on `fly scale memory`; assert in CI |
 | Unmanaged Fly Postgres → data loss (violates durability guardrail) | Devil's advocate / Pre-mortem | M | H | Use **external managed Postgres (Neon or Supabase)** with automated backups + PITR; never use Fly's unmanaged Postgres for MVP data |
 | Rollback fumbled — no prior image tracked | Devil's advocate / Unknown unknowns | M | M | CI records the prior image digest before each deploy; document the `fly deploy --image <tag>` rollback runbook |

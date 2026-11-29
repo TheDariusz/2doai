@@ -2002,11 +2002,15 @@ classDiagram
   direct buffers, threads) and <code>ProcMemoryProbe</code> (Linux <code>/proc</code>: resident set split
   into anonymous and file pages, swap, the machine's <code>MemAvailable</code>, and the
   <code>full avg60</code> memory-pressure figure). Off Linux the OS half is empty and its keys are
-  simply absent; a probe that fails outright costs the figures, never the beat.
+  simply absent; a probe that fails outright costs the figures, never the beat, and logs one WARN
+  when it starts failing (not on every beat) so a memory alert gone quiet has a stated cause.
   <code>NativeMemoryReport</code> writes <code>event=nmt_summary</code> once an hour: heap used right
   after a full collection it forces itself (<code>heap_live_mb</code>, the leak signal — under SerialGC
   nothing cheaper measures the live set) and the committed size of every Native Memory Tracking
-  category, read in-process because the runtime image has no <code>jcmd</code>.
+  category, read in-process because the runtime image has no <code>jcmd</code>. The forced collection
+  is an accepted trade-off: with heap pages in swap it reads them back first and can stall the shared
+  scheduler thread for seconds, but skipping it under pressure would drop the live-heap sample from the
+  very hours the leak question is about.
   <code>psi_full_avg60</code> reaches Loki as a quoted decimal (loki4j writes only integers as JSON
   numbers); LogQL's <code>| json | unwrap</code> parses it all the same. The console pattern carries the same
   pairs, so <code>fly logs</code> shows the figures when Loki cannot.</p>
