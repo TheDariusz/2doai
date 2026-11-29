@@ -50,8 +50,14 @@ class LoggingProfileTest {
 		withPairs.addKeyValuePair(new KeyValuePair("mem_available_mb", 80L));
 		LoggingEvent withoutPairs = new LoggingEvent(Heartbeat.class.getName(), root, Level.INFO, "plain", null, null);
 
-		assertThat(encoder.getLayout().doLayout(withPairs)).contains(": heartbeat event=\"heartbeat\" mem_available_mb=\"80\"");
-		assertThat(encoder.getLayout().doLayout(withoutPairs)).endsWith(": plain" + System.lineSeparator());
+		assertThat(plain(encoder.getLayout().doLayout(withPairs)))
+			.contains(": heartbeat event=\"heartbeat\" mem_available_mb=\"80\"");
+		assertThat(plain(encoder.getLayout().doLayout(withoutPairs))).endsWith(": plain" + System.lineSeparator());
+	}
+
+	/** The line without ANSI colour codes, which %clr emits when the console is detected as a terminal. */
+	private static String plain(String line) {
+		return line.replaceAll("\u001B\\[[;\\d]*m", "");
 	}
 
 }
