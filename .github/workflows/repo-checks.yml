@@ -57,7 +57,7 @@ jobs:
             || { echo "::error file=backend/fly.toml::no top-level 'swap_size_mb' declared"; exit 1; }
 
       - name: fly.toml declares the on-failure restart policy
-        # DEV-65: ExitOnOutOfMemoryError and the memory watchdog recover by exiting non-zero;
+        # DEV-65: ExitOnOutOfMemoryError (and, from deploy 2, the memory watchdog) recover by exiting non-zero;
         # only this policy turns that exit into a restart.
         run: |
           awk '/^\[\[restart\]\]/{r=1;next} /^\[/{r=0} r && /^[[:space:]]*policy[[:space:]]*=[[:space:]]*"on-failure"/{ok=1} END{exit !ok}' \

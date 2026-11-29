@@ -24,7 +24,7 @@ class JvmMemoryProbe {
 				continue;
 			}
 			MemoryUsage usage = pool.getUsage();
-			long used = usage == null ? 0 : Math.max(usage.getUsed(), 0);
+			long used = usage == null ? 0 : usage.getUsed();
 			String name = pool.getName();
 			if (name.equals("Metaspace")) {
 				metaspace += used;

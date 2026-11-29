@@ -2007,8 +2007,8 @@ classDiagram
   after a full collection it forces itself (<code>heap_live_mb</code>, the leak signal — under SerialGC
   nothing cheaper measures the live set) and the committed size of every Native Memory Tracking
   category, read in-process because the runtime image has no <code>jcmd</code>.
-  <code>DecimalAwareKeyValueSerializer</code> makes a decimal pair a JSON number, which loki4j alone
-  does not, so LogQL can unwrap <code>psi_full_avg60</code>. The console pattern carries the same
+  <code>psi_full_avg60</code> reaches Loki as a quoted decimal (loki4j writes only integers as JSON
+  numbers); LogQL's <code>| json | unwrap</code> parses it all the same. The console pattern carries the same
   pairs, so <code>fly logs</code> shows the figures when Loki cannot.</p>
   <pre class="mermaid">
 classDiagram
@@ -2044,10 +2044,6 @@ classDiagram
   class ProcMemoryProbe {
     &lt;&lt;outbound adapter&gt;&gt;
     /proc self/status, meminfo, pressure/memory — empty off Linux
-  }
-  class DecimalAwareKeyValueSerializer {
-    &lt;&lt;infrastructure configuration&gt;&gt;
-    a decimal key-value pair as a JSON number
   }
   class FailSafeLokiAppender {
     &lt;&lt;infrastructure configuration&gt;&gt;

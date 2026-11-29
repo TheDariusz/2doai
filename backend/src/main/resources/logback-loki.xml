@@ -55,8 +55,6 @@
 			</mdc>
 			<kvp>
 				<noPrefix>true</noPrefix>
-				<!-- Decimals as JSON numbers (psi_full_avg60), so LogQL can unwrap them. -->
-				<fieldSerializer class="com.thedariusz.todoai.observability.DecimalAwareKeyValueSerializer"/>
 			</kvp>
 		</message>
 	</appender>

@@ -92,9 +92,9 @@ class LokiLogLineTest {
 	}
 
 	@Test
-	void heartbeatMemoryFiguresComeOutAsTopLevelJsonNumbers() throws Exception {
-		// The 2doai-low-memory rule unwraps mem_available_mb, and an unwrap of a quoted string is a
-		// parse error per line, not a number.
+	void heartbeatMemoryFiguresComeOutAsTopLevelKeys() throws Exception {
+		// The 2doai-low-memory rule unwraps mem_available_mb from a top-level key. loki4j writes a long
+		// as a JSON number and a double as a quoted string; LogQL's `| json | unwrap` parses either.
 		LoggerContext context = configure("tenant-1", "secret-1");
 
 		context.getLogger("com.thedariusz.todoai.observability.Heartbeat")
@@ -111,8 +111,7 @@ class LokiLogLineTest {
 		assertThat(line.get("event").asString()).isEqualTo("heartbeat");
 		assertThat(line.get("mem_available_mb").isIntegralNumber()).as("mem_available_mb is a number").isTrue();
 		assertThat(line.get("mem_available_mb").asLong()).isEqualTo(80L);
-		assertThat(line.get("psi_full_avg60").isNumber()).as("psi_full_avg60 is a number").isTrue();
-		assertThat(line.get("psi_full_avg60").asDouble()).isEqualTo(0.42);
+		assertThat(line.get("psi_full_avg60").asString()).isEqualTo("0.42");
 	}
 
 	@Test

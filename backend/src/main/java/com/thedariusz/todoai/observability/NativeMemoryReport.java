@@ -43,6 +43,8 @@ public class NativeMemoryReport {
 
 	private static final Pattern CATEGORY = Pattern.compile("^-\\s+(.+?) \\(reserved=\\d+KB, committed=(\\d+)KB");
 
+	private static final Pattern NON_ALPHANUMERIC = Pattern.compile("[^a-z0-9]+");
+
 	/** The JVM operations this report needs, behind a seam so the unit test does not collect for real. */
 	interface Diagnostics {
 
@@ -94,23 +96,22 @@ public class NativeMemoryReport {
 	 */
 	static Map<String, Long> parse(String summary) {
 		Map<String, Long> committed = new LinkedHashMap<>();
-		for (String line : summary.lines().toList()) {
+		summary.lines().forEach(line -> {
 			Matcher total = TOTAL.matcher(line);
+			Matcher category = CATEGORY.matcher(line);
 			if (total.find()) {
 				committed.put("nmt_total_committed_mb", MemorySnapshot.kbToMb(Long.parseLong(total.group(1))));
-				continue;
 			}
-			Matcher category = CATEGORY.matcher(line);
-			if (category.find()) {
+			else if (category.find()) {
 				committed.put("nmt_" + key(category.group(1)) + "_mb",
 						MemorySnapshot.kbToMb(Long.parseLong(category.group(2))));
 			}
-		}
+		});
 		return committed.containsKey("nmt_total_committed_mb") ? committed : Map.of();
 	}
 
 	private static String key(String category) {
-		return category.strip().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "_");
+		return NON_ALPHANUMERIC.matcher(category.strip().toLowerCase(Locale.ROOT)).replaceAll("_");
 	}
 
 	private static final class PlatformDiagnostics implements Diagnostics {

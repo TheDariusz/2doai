@@ -45,7 +45,7 @@ swap_size_mb = 512
   memory = "512mb"                # pinned so a redeploy can't silently revert to 256MB
 
 # Load-bearing (DEV-65): every self-heal is a non-zero exit that this policy turns into a restart —
-# -XX:+ExitOnOutOfMemoryError (exit 3) and the memory watchdog (exit 70). Declared here, not left to
+# -XX:+ExitOnOutOfMemoryError (exit 3) and, from deploy 2, the memory watchdog (exit 70). Declared here, not left to
 # live machine state, for the same reason [[vm]] memory is. Each such exit spends one retry.
 [[restart]]
   policy = "on-failure"

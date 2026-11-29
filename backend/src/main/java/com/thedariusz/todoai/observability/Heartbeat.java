@@ -38,14 +38,8 @@ public class Heartbeat {
 	@Scheduled(fixedRate = 300_000)
 	void beat() {
 		LoggingEventBuilder line = log.atInfo().addKeyValue("event", "heartbeat");
-		MemorySnapshot snapshot;
 		try {
-			snapshot = memory.read();
-		}
-		catch (RuntimeException e) {
-			snapshot = null;
-		}
-		if (snapshot != null) {
+			MemorySnapshot snapshot = memory.read();
 			MemorySnapshot.Jvm jvm = snapshot.jvm();
 			line.addKeyValue("heap_used_mb", jvm.heapUsed())
 				.addKeyValue("heap_committed_mb", jvm.heapCommitted())
@@ -61,6 +55,9 @@ public class Heartbeat {
 			os.memAvailable().ifPresent(v -> line.addKeyValue("mem_available_mb", v));
 			os.swapUsed().ifPresent(v -> line.addKeyValue("swap_used_mb", v));
 			os.psiFullAvg60().ifPresent(v -> line.addKeyValue("psi_full_avg60", v));
+		}
+		catch (RuntimeException e) {
+			// The figures are lost for this beat; the beat itself is not.
 		}
 		line.log("heartbeat");
 	}
