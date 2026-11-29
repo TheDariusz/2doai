@@ -709,12 +709,12 @@ the new data, and restart the 7-day window after the correcting deploy.
 
 #### Automated
 
-- [x] 1.1 Backend tests pass
-- [x] 1.2 New observability tests pass alone
-- [x] 1.3 Docs structure test passes
-- [x] 1.4 CI guard holds locally
-- [x] 1.5 Image carries the flags
-- [x] 1.6 The image runs under the provisional heap
+- [x] 1.1 Backend tests pass — 1601a90
+- [x] 1.2 New observability tests pass alone — 1601a90
+- [x] 1.3 Docs structure test passes — 1601a90
+- [x] 1.4 CI guard holds locally — 1601a90
+- [x] 1.5 Image carries the flags — 1601a90
+- [x] 1.6 The image runs under the provisional heap — 1601a90
 - [ ] 1.7 Deploy is live with swap
 - [ ] 1.8 Heartbeat carries memory in prod
 - [ ] 1.9 Hourly line arrives
