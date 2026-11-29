@@ -92,6 +92,30 @@ class LokiLogLineTest {
 	}
 
 	@Test
+	void heartbeatMemoryFiguresComeOutAsTopLevelJsonNumbers() throws Exception {
+		// The 2doai-low-memory rule unwraps mem_available_mb, and an unwrap of a quoted string is a
+		// parse error per line, not a number.
+		LoggerContext context = configure("tenant-1", "secret-1");
+
+		context.getLogger("com.thedariusz.todoai.observability.Heartbeat")
+			.atInfo()
+			.addKeyValue("event", "heartbeat")
+			.addKeyValue("mem_available_mb", 80L)
+			.addKeyValue("psi_full_avg60", 0.42)
+			.log("heartbeat");
+
+		Push push = pushes.poll(10, TimeUnit.SECONDS);
+		context.stop();
+		assertThat(push).isNotNull();
+		JsonNode line = JSON.readTree(JSON.readTree(push.body()).get("streams").get(0).get("values").get(0).get(1).asString());
+		assertThat(line.get("event").asString()).isEqualTo("heartbeat");
+		assertThat(line.get("mem_available_mb").isIntegralNumber()).as("mem_available_mb is a number").isTrue();
+		assertThat(line.get("mem_available_mb").asLong()).isEqualTo(80L);
+		assertThat(line.get("psi_full_avg60").isNumber()).as("psi_full_avg60 is a number").isTrue();
+		assertThat(line.get("psi_full_avg60").asDouble()).isEqualTo(0.42);
+	}
+
+	@Test
 	void anExceptionTravelsAsErrAndTheLevelLabelIsLowercase() throws Exception {
 		LoggerContext context = configure("tenant-1", "secret-1");
 
