@@ -900,12 +900,12 @@ NMT off (−8 MB) is a separate follow-up issue.
 
 #### Automated
 
-- [x] 6.1 Docs structure test passes
-- [x] 6.2 No document still presents the percentage flag as current
-- [x] 6.3 Every new class is on the page
-- [x] 6.4 The drift ledger is stamped
-- [x] 6.5 Mermaid still renders
-- [x] 6.6 Full gate is green
+- [x] 6.1 Docs structure test passes — b18c865
+- [x] 6.2 No document still presents the percentage flag as current — b18c865
+- [x] 6.3 Every new class is on the page — b18c865
+- [x] 6.4 The drift ledger is stamped — b18c865
+- [x] 6.5 Mermaid still renders — b18c865
+- [x] 6.6 Full gate is green — b18c865
 
 ### Phase 7: Seven-Day Verification
 
