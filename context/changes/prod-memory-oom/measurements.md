@@ -126,3 +126,55 @@ Orthogonal gates: *No PSI* — not taken (PSI present). *Leak suspected* — not
 planned cannot proceed: its caps come from this table, which has no room for a heap on 512 MB. The
 plan needs a re-plan for a 512 MB budget before Deploy 2 (row 2.4 stays open until a budget that fits
 is on record).
+
+## Revised budget (512 MB)
+
+Recorded 2026-12-01 for Deploy 2 (Phase 3). It uses the revised rule in the plan's Phase 2 amendment,
+applied to the first-soak peaks in §2–§3. Every budget row is rounded up to a whole MB. A budget row
+counts **measured use**. A hard ceiling is a flag that stops a pool from growing past a point, and is
+deliberately higher than the row, so it is not added to the sum.
+
+| Pool | Measured peak | Budget row | Rule applied | Hard ceiling (flag) |
+| --- | ---: | ---: | --- | --- |
+| OS + Fly init | 58 | 60 | steady state 461 − 367 − 36 = 58, rounded up to 10 | — |
+| JVM file working set | 21 | 21 | peak `rss_file_mb`, no multiplier | — |
+| Metaspace | 106 | 117 | 106 × 1.1 = 116.6 | `-XX:MaxMetaspaceSize=136m` (106 × 1.25 = 132.5, rounded up to 8) |
+| Code cache | 33 | 37 | 33 × 1.1 = 36.3 | `-XX:ReservedCodeCacheSize=48m` |
+| Direct memory | 0 | 0 | 0 × 1.1 | `-XX:MaxDirectMemorySize=32m` |
+| Thread stacks | 5 | 6 | 5 × 1.1 = 5.5 | `server.tomcat.threads.max=20` |
+| Other JVM native | 55 | 61 | (Class 19 + Symbol 26 + NMT 8 + Compiler 1 + Synchronization 1) × 1.1 = 60.5 | — |
+| Safety margin | n/a | 20 | fixed | — |
+| Heap | 45 (`heap_live_mb`) | 96 | fixed; 45 ≤ 60 % × 96 = 57.6 ✓ | `-Xms96m -Xmx96m -XX:+AlwaysPreTouch` |
+| **Sum without untracked native** | | **418** | | |
+| Untracked native | 54 | **≤ 43** (allowance) | 461 − 418 = 43, so the peak × 1.1 must be ≤ 43, which means a **peak of 39 MB or less** | `MALLOC_ARENA_MAX=2` (bounds arena count, not bytes) |
+
+On the first soak's own numbers, untracked native is 54 × 1.1 = 59.4, rounded up to 60, and the sum
+is 478 MB, which is more than 461. **The budget fits only if the arena cap brings untracked native to
+39 MB or less.** This is a projection, not a proof: Phase 4 re-measures it on Deploy 2, and its gate
+lists the correction levers if the cap is not enough.
+
+Flag values and where each one comes from:
+
+| Setting | Value | Source row |
+| --- | --- | --- |
+| `-Xms` = `-Xmx` (Dockerfile) | 96m | Heap |
+| `-XX:+AlwaysPreTouch` (Dockerfile) | on | Heap: claimed at boot, so the footprint is flat from the start |
+| `-XX:MaxMetaspaceSize` (Dockerfile) | 136m | Metaspace ceiling |
+| `-XX:ReservedCodeCacheSize` (Dockerfile) | 48m | Code-cache ceiling (peak 33 + room for first-use compilation; under 240 MB, so one non-segmented heap) |
+| `-XX:MaxDirectMemorySize` (Dockerfile) | 32m | Direct-memory ceiling (must never be the binding limit: a "Direct buffer memory" OOM bypasses `ExitOnOutOfMemoryError`) |
+| `server.tomcat.threads.max` (application.properties) | 20 | Thread stacks |
+| `MALLOC_ARENA_MAX` (fly.toml `[env]`) | 2 | Untracked native |
+| `app.memory-watchdog.floor-mb` (default) | 20 | (margin 20 + file working set 21) / 2 = 20.5, rounded down |
+| Container check `docker stats` limit | < 381 MB | 461 − OS row 60 − margin 20 |
+
+### Container check 3.5 (2026-12-01, local)
+
+The Deploy 2 image ran under `docker run --memory=461m --memory-swap=461m -e MALLOC_ARENA_MAX=2`, with
+the dev datasource on a throwaway `postgres:18` (port 5432 was taken by another project). Liveness
+was `UP` 6 s after start, so the Fly check's 30 s `grace_period` stays as it is.
+
+| Reading | Value | Verdict |
+| --- | ---: | --- |
+| Boot heartbeat `heap_committed_mb` | 92 | The heap is fixed at 96. The management bean's heap figure under SerialGC leaves out one survivor space (about 3 MB at this size), so 92 is what a fixed 96 MB heap reports. NMT's Java Heap category is the 96 to check (Phase 4). |
+| Process `VmRSS` (`RssAnon` 333 + `RssFile` 21) | 353 MB | **Below 381** (461 − OS row 60 − margin 20) ✓ |
+| `docker stats` | 425 MiB | Not used. It counts the cgroup's active page cache (anon 339 MiB + active file cache 89 MiB, mostly the 176 MB `app.jar` read at boot), and the cgroup's total sits at its 461 MiB limit because page cache fills whatever room it gets. The plan's criterion named this figure; by owner decision on 2026-12-01 the row was judged on the process's own resident memory, which is what the budget rows count. |

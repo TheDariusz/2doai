@@ -18,5 +18,8 @@
  * <p>Memory (DEV-65): {@code MemoryProbe} is the port that reads the JVM's and the machine's memory
  * figures; {@code Heartbeat} carries them every five minutes and {@code NativeMemoryReport} adds the
  * live heap and the Native Memory Tracking split once an hour, so the memory curve is a Loki query.
+ * {@code MemoryWatchdog} reads the same port on its own thread and exits with code 70 through the
+ * {@code Terminator} seam when available memory stays under its floor under real pressure, so Fly
+ * restarts the app instead of the kernel freezing it.
  */
 package com.thedariusz.todoai.observability;

@@ -2014,6 +2014,21 @@ classDiagram
   <code>psi_full_avg60</code> reaches Loki as a quoted decimal (loki4j writes only integers as JSON
   numbers); LogQL's <code>| json | unwrap</code> parses it all the same. The console pattern carries the same
   pairs, so <code>fly logs</code> shows the figures when Loki cannot.</p>
+  <p><strong>Pressure watchdog (DEV-65, deploy 2).</strong> The memory budget leaves a 20 MB margin.
+  Swap absorbs the small spikes, and <code>MemoryWatchdog</code> handles a real collapse. On its own
+  daemon thread (never Boot's shared scheduler thread, which is the one that stops during a stall) it
+  reads <code>MemAvailable</code> and <code>full avg60</code> through <code>MemoryProbe</code> every
+  30 s. A reading breaches when available memory is under the floor (20 MB) <em>and</em> pressure is at
+  or above 10 %, because with swap, low <code>MemAvailable</code> alone is not pressure. Where the kernel
+  has no pressure file, low memory alone breaches. Four breaches in a row log
+  <code>event=memory_watchdog_restart</code> at <code>error</code>, and the <code>Terminator</code> seam
+  takes over: <code>HaltingTerminator</code> waits 7 s so loki4j's 5 s batch goes out, stops Logback
+  with a 3 s bound, and calls <code>Runtime.halt(70)</code>. Exit code 70 keeps the cause apart from
+  <code>ExitOnOutOfMemoryError</code>'s 3. The declared <code>on-failure</code> restart policy in
+  <code>fly.toml</code> brings the app back. It stays idle for 10 minutes after the app is ready, so a
+  breach at boot cannot use up Fly's ten restart retries. <code>MemoryWatchdogProperties</code> holds
+  the thresholds; the watchdog is off by default and <code>APP_MEMORY_WATCHDOG_ENABLED</code> in
+  <code>fly.toml</code> switches it on in production only.</p>
   <pre class="mermaid">
 classDiagram
   class RegistrationAuditLogger {
@@ -2049,6 +2064,22 @@ classDiagram
     &lt;&lt;outbound adapter&gt;&gt;
     /proc self/status, meminfo, pressure/memory — empty off Linux
   }
+  class MemoryWatchdog {
+    &lt;&lt;inbound adapter / clock&gt;&gt;
+    +sample() own daemon thread every 30 s — 4 breaches in a row, event=memory_watchdog_restart, exit 70
+  }
+  class MemoryWatchdogProperties {
+    &lt;&lt;value object&gt;&gt;
+    enabled false, floor 20 MB, PSI full 10 %, 4 samples, 30 s apart, boot grace 10 min
+  }
+  class Terminator {
+    &lt;&lt;port contract&gt;&gt;
+    +terminate(int exitCode)
+  }
+  class HaltingTerminator {
+    &lt;&lt;outbound adapter&gt;&gt;
+    +terminate(int) wait 7 s for the Loki batch, stop Logback within 3 s, Runtime.halt
+  }
   class FailSafeLokiAppender {
     &lt;&lt;infrastructure configuration&gt;&gt;
     +start() a loki4j start failure becomes a warning, never a failed boot
@@ -2080,6 +2111,10 @@ classDiagram
   Heartbeat --> MemoryProbe : every beat
   NativeMemoryReport --> MemoryProbe : rss anon, swap
   MemoryProbe ..> MemorySnapshot
+  MemoryWatchdog --> MemoryProbe : every sample
+  MemoryWatchdog ..> MemoryWatchdogProperties
+  MemoryWatchdog --> Terminator : after N breaches
+  Terminator &lt;|.. HaltingTerminator
   </pre>
 
   <h3>ai + ai/memory</h3>

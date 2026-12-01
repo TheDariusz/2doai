@@ -4,9 +4,10 @@
 
 The prod JVM is allowed a larger footprint than the 461 MB Fly machine it runs in, so ordinary
 one-time growth exhausts the machine within hours to days. This plan bounds the footprint with
-fixed caps sized from measured numbers, puts a memory curve on the existing heartbeat, and adds a
+a budget sized from measured numbers, puts a memory curve on the existing heartbeat, and adds a
 recovery path that acts on kernel memory pressure. It ships in two production deploys: a stopgap
-with telemetry first, the measured budget and a watchdog second.
+with telemetry first, the measured budget and a watchdog second, each followed by a measurement
+soak. The machine stays at 512 MB (owner decision, 2026-12-01).
 
 ## Current State Analysis
 
@@ -46,17 +47,18 @@ What the deploy config adds to that picture:
 
 ## Desired End State
 
-The JVM's worst-case footprint — heap, metaspace, code cache, direct memory, thread stacks, the
-JVM's own native use — plus the OS share is below 461 MB: heap, metaspace, code cache and direct
-memory by hard caps, the rest (thread stacks, other JVM native, untracked native, file working set)
-by measurement times a multiplier plus a fixed margin. The heap is claimed at
-boot, so a machine that boots is a machine that fits. Every heartbeat line in Loki carries the
+The JVM's measured footprint — heap, metaspace, code cache, direct memory, thread stacks, the
+JVM's own native use, untracked native (glibc) — plus the OS share and the JVM's file working set,
+each with a 10 % allowance, plus a 20 MB margin, is below 461 MB, re-measured after the deploy that
+sets it (revised rule, Phase 2 amendment). The heap is a fixed 96 MB claimed at boot; metaspace,
+code cache and direct memory have hard ceilings above their budget rows. Spikes beyond the budget
+fall to swap, and a real collapse to the watchdog. Every heartbeat line in Loki carries the
 memory figures, split by pool. If available memory still collapses, the app exits on its own within
 about two minutes (four under the Phase 2 *No PSI* fallback) and Fly restarts it; the owner gets an alert for that and an earlier one for
 shrinking headroom. The leak question has a recorded answer from data.
 
 Verified by: seven consecutive days with no `oom_killed` event, no synthetic-probe gap, no watchdog
-restart, and minimum available memory above the alert floor (Phase 6 checks).
+restart, and minimum available memory above the alert floor (Phase 7 checks).
 
 ### Key Discoveries:
 
@@ -68,7 +70,7 @@ restart, and minimum available memory above the alert floor (Phase 6 checks).
 - Fly restarts only on non-zero exit, at most 10 times. A watchdog that fires right after boot
   would spend all 10 and leave the machine down. **Unverified:** whether Fly resets that count after
   a healthy run. Until it is known, treat every self-heal exit as spending one retry for good — the
-  `2doai-memory-restart` alert (Phase 4) makes each one visible, and the runbook says how to reset
+  `2doai-memory-restart` alert (Phase 5) makes each one visible, and the runbook says how to reset
   the machine.
 - loki4j sends in 5-second batches (`logback-loki.xml`), so a line logged immediately before a
   halt is lost unless the logger is flushed.
@@ -85,8 +87,11 @@ restart, and minimum available memory above the alert floor (Phase 6 checks).
 
 - **Not fixing a leak.** If Phase 2 finds one, this plan stops at its gate and the leak becomes a
   new change (start with `/10x-frame`). The budget and watchdog still ship.
-- **Not scaling to 1 GB** unless the Phase 2 gate says 512 MB cannot fit. That is a cost change and
-  the owner's decision (`infrastructure.md`, approval rule).
+- **Not scaling to 1 GB.** The Phase 2 gate said the original rules cannot fit 512 MB; the owner
+  rejected 1 GB on 2026-12-01 and the budget rule was revised instead (Phase 2 amendment). 1 GB
+  stays the documented escalation (Phase 6 runbook).
+- Not switching the JIT to C1-only and not changing `-Xss` (owner decision, 2026-12-01).
+- Not turning NMT off in this change; it stays until Phase 7 closes (follow-up issue).
 - Not switching to a JDK runtime image and not adding `jcmd`.
 - Not writing heap dumps on OOM — the machine has no volume to hold one.
 - Not changing the garbage collector, the session model or the 30-day session timeout.
@@ -99,16 +104,17 @@ restart, and minimum available memory above the alert floor (Phase 6 checks).
 Deploy 1 changes only what is safe without measurement: the heap ceiling drops to a fixed 160 MB
 (a too-small heap fails loudly and restarts; an unmeasured metaspace cap could loop at boot), swap
 turns a hard stall into slowness, and the heartbeat starts reporting memory. After 24–48 h the data
-gives real non-heap figures. Deploy 2 turns those into caps for every pool, pins `-Xms` to `-Xmx`
-with pre-touch so the footprint is flat from boot, and adds the watchdog with a floor checked
-against the real curve.
+gives real non-heap figures. Deploy 2 fixes the heap at 96 MB with pre-touch so the footprint is
+flat from boot, caps glibc arenas (the row that did not fit), puts ceilings on metaspace, code cache
+and direct memory, and adds the watchdog. A second soak (Phase 4) proves the revised budget fits
+before the 7-day window counts.
 
 The two deploys are two PRs. Phase 1 goes out on the Linear branch
 (`thedariusz/dev-65-backend-na-produkcji-puchnie-w-pamieci-i`). Phases 3 and 5 go on
 `thedariusz/dev-65-deploy-2`, cut from `master` right after the Phase 1 merge; `measurements.md` is its
 first commit (1.8, 1.9 and the Phase 1 Implementation Note already write to it). DEV-65 stays **In Progress** between them and moves to **In Review** with the second PR. The
-Phase 6 result lands in a third, docs-only PR (the deploy job's `changes` step skips it, so the JVM
-keeps running); DEV-65 closes when it merges. Phase 4's PR is in `thedariusz-ops`.
+Phase 4 and Phase 7 results land in a third, docs-only PR (the deploy job's `changes` step skips it, so the JVM
+keeps running); DEV-65 closes when it merges. Phase 5's PR is in `thedariusz-ops`.
 
 Memory reading sits behind a port in `observability`, with one adapter for the JVM's MXBeans and one
 for Linux `/proc`. Heartbeat and watchdog depend on the port, so both are testable without a Linux
@@ -265,7 +271,7 @@ unfiltered (runs on every PR), so no path filter needs changing.
 
 **File**: `docs/index.html`
 
-**Intent**: Keep the page true for what this PR merges; the full walk is Phase 5.
+**Intent**: Keep the page true for what this PR merges; the full walk is Phase 6.
 
 **Contract**: The `Heartbeat` term, the `observability` `<h3>` prose and its class diagram say the
 beat carries memory fields and name the new classes. Use only Mermaid constructs already in the
@@ -357,7 +363,7 @@ Gate:
 - Soak window is long enough: the oldest `event="heartbeat"` line carrying `rss_mb` in Loki is ≥ 24 h old
 - Data is complete: `sum(count_over_time({service="2doai", env="prod"} |= "heartbeat" | json | event="heartbeat" | rss_mb > 0 [24h]))` returns exactly one series ≥ 250 (288 expected; allows restarts). The outer `sum` is required: `| json` turns every memory field into a label, so without it each line is its own series
 - `measurements.md` exists, has all six sections, and every budget row has a number in *measured peak* and *cap*: `grep -c '^| ' context/changes/prod-memory-oom/measurements.md` ≥ 10 and no cell reads `TBD`
-- Budget is consistent: every row's *cap* follows from its *measured peak* by the stated rule (recompute each), and the heap row is ≥ 128 MB — the heap is 461 minus the rest by definition, so the real "does it fit" proof is Phase 3's container check and the 7-day window, not this sum
+- Budget is consistent: every row's *cap* follows from its *measured peak* by the stated rule (recompute each), and the heap row is ≥ 128 MB — the heap is 461 minus the rest by definition, so the real "does it fit" proof is Phase 3's container check and the 7-day window, not this sum. **Amended 2026-12-01:** checked instead against the revised rule — the "Revised budget (512 MB)" section of `measurements.md` (Phase 3 change 0) has every row recomputed from the first soak's peaks, the heap at 96 with peak `heap_live_mb` ≤ 57, and the untracked-native allowance derived; the fit itself is proven by Phase 4
 - No stall during the soak: Loki `max(max_over_time({service="2doai", env="prod"} |= "heartbeat" | json | event="heartbeat" | unwrap psi_full_avg60 [24h]))` and Grafana `min_over_time(probe_success{job="2doai"}[24h])` — record both; a probe minimum of 0 is noted in `measurements.md` with its timestamp
 
 #### Manual Verification:
@@ -367,50 +373,104 @@ Gate:
 **Implementation Note**: If the gate is *Fits* or *Leak suspected*, continue to Phase 3 without
 waiting. If it is *Does not fit*, pause for the owner's decision.
 
+### Amendment (2026-12-01): revised budget rule for 512 MB
+
+Outcome on record in `measurements.md`: gate *Does not fit* (heap −56 MB); the owner rejected 1 GB.
+The unmultiplied pools already sum to 445 of 461 MB — the gap is the rule's multipliers, margin and
+128 MB heap floor, not the app. From here on the budget uses this rule:
+
+| Pool | Budget row | Hard ceiling (flag) |
+| --- | --- | --- |
+| OS + Fly init | measured steady state, rounded up to 10 MB | — |
+| JVM file working set | peak `rss_file_mb` (no multiplier — reclaimable, and PSI stayed ≈ 0 at 12 MB) | — |
+| Metaspace | peak NMT `Metaspace` × 1.1 | `MaxMetaspaceSize` = peak × 1.25 rounded up to 8 |
+| Code cache | peak NMT `Code` × 1.1 | `ReservedCodeCacheSize=48m` |
+| Direct memory | measured peak × 1.1 | `MaxDirectMemorySize=32m` |
+| Thread stacks | peak NMT `Thread` × 1.1 | Tomcat `threads.max=20` |
+| Other JVM native | Σ peaks of the other NMT categories × 1.1 | — |
+| Untracked native | peak of the untracked formula × 1.1 | `MALLOC_ARENA_MAX=2` (bounds, not caps) |
+| Safety margin | 20 MB, fixed — swap (512 MB) and the watchdog absorb what it does not | — |
+| Heap | **96 MB fixed** (`-Xms` = `-Xmx`, pre-touched); peak `heap_live_mb` ≤ 60 % of it | `-Xmx96m` |
+
+Every budget row rounds up to a whole MB. **Fits** when the rows sum to ≤ 461 MB. Applied to the
+first soak, every row except untracked native sums to 418 MB, so untracked native fits at a
+measured peak ≤ 39 MB (it was 54 MB) — that is what Phase 4 checks after the arena cap.
+
+Extended leak rule (Phases 4 and 7): the Phase 2 rule, plus **untracked native** (same formula) moves
+by less than 10 MB between hour 6 and the end. It grew 40 → 51 MB in the first soak, which the
+original rule could not see.
+
 ---
 
-## Phase 3: Final Budget and Pressure Watchdog (Deploy 2)
+## Phase 3: Fitted Budget and Pressure Watchdog (Deploy 2)
 
 ### Overview
 
-Replace the provisional heap cap with the measured budget for every pool, and add the watchdog.
+Shrink the footprint to the 512 MB budget from the revised rule (Phase 2 amendment): fixed 96 MB
+heap claimed at boot, glibc arenas capped, hard ceilings on every capped pool, and the watchdog as
+the safety net. One PR on `thedariusz/dev-65-deploy-2`; its fit is proven by Phase 4, not assumed.
 
 ### Changes Required:
+
+#### 0. Revised budget on record
+
+**File**: `context/changes/prod-memory-oom/measurements.md`
+
+**Intent**: Every flag value below must trace to a number on record, as before. This closes row 2.4
+on the revised rule.
+
+**Contract**: A new section "Revised budget (512 MB)" after §6: the revised table (Phase 2
+amendment) computed from the first soak's peaks, the derived untracked-native allowance, and each
+flag value with the row it comes from.
 
 #### 1. Final JVM flags
 
 **File**: `backend/Dockerfile`
 
-**Intent**: Bound every pool and claim the heap at boot, so the footprint cannot grow after
-startup.
+**Intent**: Make the footprint flat from boot and smaller than Deploy 1's by the heap it never used,
+with a hard ceiling on every pool that can be capped.
 
-**Contract**: `ENTRYPOINT` carries `-Xms` and `-Xmx` at the same measured value,
-`-XX:+AlwaysPreTouch`, `-XX:MaxMetaspaceSize`, `-XX:ReservedCodeCacheSize`,
-`-XX:MaxDirectMemorySize`, and keeps `-XX:+ExitOnOutOfMemoryError` and
-`-XX:NativeMemoryTracking=summary`. Every value is the *cap* column of `measurements.md`; the
-comment above the line names that file as the source. If the 1 GB gate was taken, `fly.toml`
-`[[vm]] memory` becomes `"1024mb"` in the same commit. `-Xss` stays at the default: stacks are
-committed only as they are touched, so a smaller `-Xss` saves little resident memory and risks
-`StackOverflowError` in deep Spring/Hibernate/Jackson call chains.
+**Contract**: `ENTRYPOINT` carries `-Xms96m -Xmx96m -XX:+AlwaysPreTouch`,
+`-XX:MaxMetaspaceSize=136m`, `-XX:ReservedCodeCacheSize=48m`, `-XX:MaxDirectMemorySize=32m`, and
+keeps `-XX:+ExitOnOutOfMemoryError` and `-XX:NativeMemoryTracking=summary` (NMT stays until Phase 7
+closes; turning it off is a follow-up). The comment above the line names the "Revised budget"
+section of `measurements.md` as the source and says the ceilings are ceilings, not budget rows: the
+budget counts measured use. Ceiling values: metaspace = first-soak peak 106 × 1.25 rounded up to 8;
+code cache = 48 (peak 33 plus room for first-use compilation, under the 240 MB segmented-cache
+threshold, so one non-segmented heap); direct = 32 (measured 0; a "Direct buffer memory" OOM is
+thrown from Java code and bypasses `ExitOnOutOfMemoryError`, so it must never be the binding limit).
+A full code cache only stops compilation and logs a warning; a metaspace or heap OOM exits with
+code 3 and Fly restarts the app. `-Xss` and the JIT mode stay at their defaults (owner decision:
+no C1-only).
 
-#### 2. Thread cap
+#### 2. glibc arena cap
+
+**File**: `backend/fly.toml`
+
+**Intent**: Untracked native memory (54 MB peak, still rising) is the row that does not fit. On a
+1-vCPU machine glibc still creates up to 8 arenas, one per contending thread, and fragments them.
+
+**Contract**: `[env]` gains `MALLOC_ARENA_MAX = "2"`, commented with the measured gap and a pointer
+to `measurements.md`. It applies to the JVM process at start; no code change.
+
+#### 3. Thread cap
 
 **File**: `backend/src/main/resources/application.properties`
 
 **Intent**: Tomcat's default of 200 worker threads lets a burst of requests grow the thread-stack
-term past what Phase 2 measured. An app with 1–10 users needs nowhere near that concurrency.
+row past what was measured. An app with 1–10 users needs nowhere near that concurrency.
 
-**Contract**: `server.tomcat.threads.max=20`, with a comment tying it to the memory budget's
-thread row. The row itself is measured (NMT `Thread`), so the cap is what keeps the measurement
-valid under load, not an input to it.
+**Contract**: `server.tomcat.threads.max=20`, with a comment tying it to the memory budget's thread
+row. The row is measured (NMT `Thread`); the cap keeps the measurement valid under load.
 
-#### 3. Pressure watchdog
+#### 4. Pressure watchdog
 
 **File**: `backend/src/main/java/com/thedariusz/todoai/observability/MemoryWatchdog.java` (new),
 `MemoryWatchdogProperties.java` (new), tests beside them
 
-**Intent**: When available memory stays below a floor, exit on purpose so Fly restarts the app in
-about a minute instead of the kernel freezing it for half an hour. Failing tests first.
+**Intent**: When available memory stays below a floor under real pressure, exit on purpose so Fly
+restarts the app in about a minute instead of the kernel freezing it for half an hour. On a budget
+with a 20 MB margin this is the safety net the multipliers used to be. Failing tests first.
 
 **Contract**: Runs on its own single daemon thread (see Critical Implementation Details). Reads
 `memAvailable` and `psiFullAvg60` from `MemoryProbe` every `sample-interval`. A reading is a
@@ -425,14 +485,16 @@ exit code 70. An absent `memAvailable` (non-Linux) never counts as a breach. Any
 reading resets the count.
 
 Configuration, bound with Jakarta Bean Validation under `app.memory-watchdog`: `enabled` (default
-`false`), `floor-mb` (25), `psi-full-threshold` (10.0), `consecutive-samples` (4), `sample-interval` (30 s), `boot-grace`
-(10 min). The whole flush-and-halt step is one injected seam, `Terminator.terminate(int code)`:
+`false`), `floor-mb` (20), `psi-full-threshold` (10.0), `consecutive-samples` (4), `sample-interval`
+(30 s), `boot-grace` (10 min). The default floor is (margin 20 + file-working-set row 21) / 2,
+rounded down — derived from the budget, not from a steady-state reading taken before the heap was
+pre-touched. The whole flush-and-halt step is one injected seam, `Terminator.terminate(int code)`:
 the production implementation sleeps 7 s, stops the `LoggerContext` with its bounded wait and
 calls `Runtime.halt`; unit tests use a recording fake, so they neither sleep nor stop the
 process-wide `LoggerContext` (which would silence log-capturing tests such as `HeartbeatTest` later
-in the same surefire fork). The production implementation is covered by container checks 3.6.
+in the same surefire fork). The production implementation is covered by container check 3.6.
 
-#### 4. Enable the watchdog in production only
+#### 5. Enable the watchdog in production only
 
 **File**: `backend/fly.toml`
 
@@ -440,19 +502,16 @@ in the same surefire fork). The production implementation is covered by containe
 change.
 
 **Contract**: `[env]` gains `APP_MEMORY_WATCHDOG_ENABLED = "true"`, commented as the kill switch.
-`floor-mb` stays at 25 unless the budget's safety margin (40 MB) plus the file-working-set row,
-halved, comes out below 25 — then it is overridden to that value. The floor is derived from the
-budget, not from Phase 2's steady-state `mem_available_mb`, which was measured before the heap was
-pre-touched and will be lower after Phase 3 by design. If Phase 2 took the *No PSI* gate, its
-`floor-mb=15` / `consecutive-samples=8` override this rule.
+The floor stays at its default (20); no override.
 
-#### 5. CI guard and docs touched by this diff
+#### 6. CI guard and docs touched by this diff
 
 **File**: `.github/workflows/repo-checks.yml`, `docs/index.html`
 
 **Intent**: Guard the final flags; keep the page true for this PR.
 
-**Contract**: The Dockerfile assertion additionally requires `-XX:MaxMetaspaceSize` and `-Xms`.
+**Contract**: The Dockerfile assertion additionally requires `-Xms`, `-XX:MaxMetaspaceSize` and
+`-XX:+AlwaysPreTouch`; a new assertion requires `MALLOC_ARENA_MAX` in `backend/fly.toml`.
 `docs/index.html`: `MemoryWatchdog` in the `observability` prose and class diagram.
 
 ### Success Criteria:
@@ -460,28 +519,82 @@ pre-touched and will be lower after Phase 3 by design. If Phase 2 took the *No P
 #### Automated Verification:
 
 - Backend tests pass: `cd backend && mvn test`
-- Watchdog behaviour is pinned: `cd backend && mvn test -Dtest='MemoryWatchdog*'` covers — halts after N consecutive breaches; one good reading resets; low memory with PSI below the threshold is not a breach; with no PSI file low memory alone is; never during boot grace; never when `memAvailable` is absent; disabled by default; logs the event before the halt
+- Watchdog behaviour is pinned: `cd backend && mvn test -Dtest='MemoryWatchdog*'` covers — halts after N consecutive breaches; one good reading resets; low memory with PSI below the threshold is not a breach; with no PSI file low memory alone is; never during boot grace; never when `memAvailable` is absent; disabled by default; default floor is 20; logs the event before the halt
 - Docs structure test passes: `node --test docs/index.test.mjs`
-- Image carries the final flags: `docker inspect --format '{{json .Config.Entrypoint}}' 2doai-mem` after a rebuild contains every flag listed in change 1, with the values from `measurements.md`
-- The image boots inside the budget: with the dev Postgres from `backend/compose.yaml` up, `docker run --rm -d --memory=461m --memory-swap=461m` the image with the dev datasource environment pointed at `host.docker.internal`; within 90 s `GET /actuator/health/liveness` answers `{"status":"UP"}` and `docker stats --no-stream` shows usage below 461 minus the *OS + Fly init* cap minus the 40 MB margin (both from `measurements.md`); the container holds only the JVM, so the OS share is not in its cgroup
+- Image carries the final flags: `docker build -t 2doai-mem backend && docker inspect --format '{{json .Config.Entrypoint}}' 2doai-mem` contains `-Xms96m`, `-Xmx96m`, `-XX:+AlwaysPreTouch`, `-XX:MaxMetaspaceSize=136m`, `-XX:ReservedCodeCacheSize=48m`, `-XX:MaxDirectMemorySize=32m`, `-XX:+ExitOnOutOfMemoryError`, `-XX:NativeMemoryTracking=summary`, and `grep -c 'MALLOC_ARENA_MAX' backend/fly.toml` is 1; the CI guard snippets exit 0, and the arena one exits 1 with the line removed (restore afterwards)
+- The image boots inside the budget: with the dev Postgres from `backend/compose.yaml` up, `docker run --rm -d --memory=461m --memory-swap=461m -e MALLOC_ARENA_MAX=2` the image with the dev datasource environment pointed at `host.docker.internal`; within 90 s `GET /actuator/health/liveness` answers `{"status":"UP"}`, the boot heartbeat shows `heap_committed_mb` = 96, and `docker stats --no-stream` shows usage below 381 MB (461 − OS row 60 − margin 20); the container holds only the JVM, so the OS share is not in its cgroup. If boot to `UP` takes more than 25 s, raise the Fly check's `grace_period` in the same commit (Performance Considerations)
 - Watchdog exits non-zero for real: run the same container with `APP_MEMORY_WATCHDOG_ENABLED=true`, `APP_MEMORY_WATCHDOG_FLOOR_MB=100000`, `APP_MEMORY_WATCHDOG_PSI_FULL_THRESHOLD=0` (Docker Desktop's VM has PSI but no real pressure), `APP_MEMORY_WATCHDOG_BOOT_GRACE=5s`, `APP_MEMORY_WATCHDOG_SAMPLE_INTERVAL=1s`; it exits by itself within 60 s, `docker inspect` reports `ExitCode` 70, and `docker logs` holds the `memory_watchdog_restart` line with `mem_available_mb=` and `floor_mb=` pairs (console `%kvp`, Phase 1 §2a). Then repeat with `SPRING_PROFILES_ACTIVE=prod` and `LOKI_PUSH_URL` pointed at a local capture server on the host (any HTTP listener that writes request bodies to a file, e.g. `python3 -m http.server`-style one-liner logging POST bodies): before the container exits, the captured push contains `memory_watchdog_restart` — the line the `2doai-memory-restart` alert depends on survives the halt
-- Deploy is healthy: after the merge, `fly machine list -a 2doai --json | jq '.[0].state'` is `"started"`, and 30 min later Fly Prometheus `min_over_time(fly_instance_memory_mem_available{app="2doai"}[30m]) / 1048576` (the metric is in bytes) is above twice the configured floor in MB
+- Deploy is healthy: after the merge, `fly machine list -a 2doai --json | jq '.[0].state'` is `"started"`, and 30 min later the lowest `mem_available_mb` on the heartbeat since boot (Loki `min(min_over_time({service="2doai", env="prod"} |= "heartbeat" | json mem_available_mb, event | event="heartbeat" | unwrap mem_available_mb [30m]))`) is above 30 (floor + 10)
 - No watchdog restart in the first hour: Loki `count_over_time({service="2doai", env="prod"} |= "memory_watchdog_restart" [1h])` is 0
-- First e-mail no longer eats the headroom: trigger one mail (a sign-in code to the owner's verified account through `POST /api/verification-codes` — since DEV-62 a verified account receives one), then read `mem_available_mb` on the next two heartbeats — it stays above twice the watchdog floor. (A fixed drop limit would fail a correct budget: with the heap pre-touched, the first mail's growth is metaspace and code cache, which may legitimately exceed 10 MB inside their caps)
+- First e-mail no longer eats the headroom: trigger one mail (a sign-in code to the owner's verified account through `POST /api/verification-codes` — since DEV-62 a verified account receives one), then read `mem_available_mb` on the next two heartbeats — it stays above 30 (floor + 10). (A fixed drop limit would fail a correct budget: with the heap pre-touched, the first mail's growth is metaspace and code cache, which may legitimately exceed 10 MB inside their ceilings)
 
 #### Manual Verification:
 
 - None.
 
 **Implementation Note**: No manual gate. Order on the second branch: 3.1–3.6 pass locally; then
-Phase 5 is written on the same branch (CLAUDE.md: the docs walk is part of the slice and precedes
-In Review); then the PR merges and deploys; then 3.7–3.9 run against prod. Record the deploy time;
-it starts the 7-day window of Phase 6. Phase 4 runs inside that window (ops repo, no backend
-deploy).
+Phase 6 is written on the same branch (CLAUDE.md: the docs walk is part of the slice and precedes
+In Review); then the PR merges and deploys; then 3.7–3.9 run against prod. Record the deploy time
+in `measurements.md`: it starts Phase 4's soak and, if Phase 4 passes, Phase 7's 7-day window.
+Phase 5 runs inside that window (ops repo, no backend deploy).
 
 ---
 
-## Phase 4: Alerts in thedariusz-ops
+## Phase 4: Re-measure on Deploy 2
+
+### Overview
+
+Read 24–48 h of telemetry from the Deploy 2 boot and decide whether the revised budget actually
+fits, above all whether `MALLOC_ARENA_MAX=2` brought untracked native memory under its allowance. No
+production change unless the gate fails.
+
+### Changes Required:
+
+#### 1. Deploy 2 soak record
+
+**File**: `context/changes/prod-memory-oom/measurements.md`
+
+**Intent**: The revised budget recomputed from post-Deploy-2 numbers, next to the projection it
+replaces.
+
+**Contract**: A section "Deploy 2 soak" with the same six parts as §1–§6 (window, heartbeat fields,
+NMT per category at hour 1, hour 6 and end, budget table on the revised rule, leak verdict on the
+extended rule, gate), plus one line comparing untracked native at hour 6 and at the end against
+the first soak (24 → 54 MB). The NMT heap category should read 96.
+
+Gate:
+
+- **Fits** — sum of the revised table's rows (with the heap at 96 and untracked at its new peak ×
+  1.1) is ≤ 461, and peak `heap_live_mb` ≤ 57 (60 % of 96) → Phase 7's window continues from the
+  Deploy 2 boot.
+- **Does not fit** — otherwise → stop; the owner picks the correction (candidates, by recovered MB:
+  NMT off ≈ 8 MB, C1-only JIT ≈ 10–15 MB, heap 88 MB = 8 MB, a smaller code-cache ceiling). The
+  correction is one small deploy; this phase then reruns from its boot, and Phase 7's window
+  restarts with it.
+- **Leak suspected** (extended rule, Phase 2 amendment) — orthogonal: the budget still ships; open a
+  new change for the growing series and link it from `change.md`.
+
+### Success Criteria:
+
+#### Automated Verification:
+
+- Soak window is long enough: the oldest Deploy 2 heartbeat (the first line with `heap_committed_mb` = 96) is ≥ 24 h old and there is no restart after it (one `start` in `fly machine status`)
+- Data is complete: `sum(count_over_time({service="2doai", env="prod"} |= "heartbeat" | json rss_mb, event | event="heartbeat" | rss_mb > 0 [24h]))` returns one series ≥ 250
+- The Deploy 2 soak section exists with all six parts: `grep -c '^| ' context/changes/prod-memory-oom/measurements.md` grew by ≥ 10 over the first soak's count and no cell reads `TBD`
+- The arena cap worked: peak untracked native (`rss_anon_mb + vm_swap_mb − (nmt_total_committed_mb − nmt_shared_class_space_mb)` over the hourly lines) is ≤ 39 MB
+- Budget fits: every row of the recomputed table follows the revised rule (recompute each) and the sum is ≤ 461; peak `heap_live_mb` ≤ 57
+- No stall during the soak: Loki `max(max_over_time(… unwrap psi_full_avg60 [24h]))` is below 10 and `min_over_time(probe_success{job="2doai"}[24h])` is 1 on both probes
+
+#### Manual Verification:
+
+- If the gate is **Does not fit**: the owner picks the correction lever (human: it trades performance or telemetry for memory, which is the owner's call)
+
+**Implementation Note**: If the gate is *Fits* (with or without *Leak suspected*), continue to
+Phases 5 and 7 without waiting. If it is *Does not fit*, pause for the owner.
+
+---
+
+## Phase 5: Alerts in thedariusz-ops
 
 ### Overview
 
@@ -501,7 +614,7 @@ Two alert rules on the new fields, and the shared contract updated to name them.
 neighbouring rules, summaries in the language the file already uses, `explore_url` =
 `local.explore_url_2doai`:
 
-- `2doai-low-memory` — `min(min_over_time({service="2doai", env="prod"} |= "heartbeat" | json | event="heartbeat" | unwrap mem_available_mb [15m]))` below the literal `2 × floor-mb` as deployed (50, or 30 under the *No PSI* gate — OpenTofu needs a number); `for = "15m"`; `no_data_state = "OK"` (silence is `2doai-silent`'s job); severity `warning`.
+- `2doai-low-memory` — `min(min_over_time({service="2doai", env="prod"} |= "heartbeat" | json mem_available_mb, event | event="heartbeat" | unwrap mem_available_mb [15m]))` below the literal `30` (watchdog floor 20 + 10; with a 20 MB margin, `2 × floor` would sit at steady state and flap — OpenTofu needs a number); `for = "15m"`; `no_data_state = "OK"` (silence is `2doai-silent`'s job); severity `warning`.
 - `2doai-memory-restart` — `sum(count_over_time({service="2doai", env="prod"} |= "memory_watchdog_restart" | json | event="memory_watchdog_restart" [10m]))` > 0; `for = "0s"`; severity `critical`.
 
 #### 2. Contract and cookbook
@@ -514,7 +627,8 @@ alert rules look them up.
 
 **Contract**: §7.2 vocabulary gains `nmt_summary` and `memory_watchdog_restart` and notes that
 `heartbeat` from 2doai carries memory fields; the alert table gains the two rules. The cookbook
-gains a "2doai memory" entry: the unwrap query for a field's curve, and the restart query.
+gains a "2doai memory" entry: the unwrap query for a field's curve (with the `| json <fields>`
+form — a bare `| json` over a long range exceeds the 500-series limit), and the restart query.
 
 ### Success Criteria:
 
@@ -522,7 +636,7 @@ gains a "2doai memory" entry: the unwrap query for a field's curve, and the rest
 
 - Configuration is valid: `cd ../thedariusz-ops/grafana && tofu validate`
 - The plan adds exactly the two rules: `source ~/.config/thedariusz-ops/env && tofu plan` reports changes confined to `grafana_rule_group.logs` and names `2doai-low-memory` and `2doai-memory-restart`
-- Both queries return data against prod: run each rule's `expr` through the grafana MCP `query_loki_logs`; the low-memory query returns exactly one series with a number (not one series per heartbeat line — `| json` makes every field a label, which is why both rules aggregate), the restart query returns 0 or no series
+- Both queries return data against prod: run each rule's `expr` through the grafana MCP `query_loki_logs`; the low-memory query returns exactly one series with a number above 30 on a healthy machine, the restart query returns 0 or no series
 - After apply, both rules exist and are healthy: grafana MCP `alerting_rules_read` lists both in state `Normal`
 
 #### Manual Verification:
@@ -534,7 +648,7 @@ gains a "2doai memory" entry: the unwrap query for a field's curve, and the rest
 
 ---
 
-## Phase 5: Documentation
+## Phase 6: Documentation
 
 ### Overview
 
@@ -554,24 +668,26 @@ only the lines Phases 1 and 3 touched.
 `MemoryWatchdog`, heartbeat fields); terms `<dl>` (memory budget, pressure watchdog); `#flows`
 (a watchdog-restart flow, built from constructs already in the file); `#roadmap` Observability card
 and `#glossary` Heartbeat row; the `#architecture` deployment prose around the Fly box (swap, fixed
-caps, declared restart policy, watchdog switch); in `#flows`, the S-05 note's claim that a dead
-scheduler tick "becomes a Fly restart instead of silence" is corrected — Fly's HTTP check only
-routes traffic, and a frozen machine is restarted only by the watchdog's exit (the same claim in
-the `ProposalScheduler` javadoc, `proposal/ProposalScheduler.java:45-50`, is corrected in the same
-pass); the `Verified
-against …` note stamped with DEV-65. `#data` and the
-endpoint list are checked and left unchanged (no schema, no endpoint).
+96 MB heap and ceilings, glibc arena cap, declared restart policy, watchdog switch); in `#flows`,
+the S-05 note's claim that a dead scheduler tick "becomes a Fly restart instead of silence" is
+corrected — Fly's HTTP check only routes traffic, and a frozen machine is restarted only by the
+watchdog's exit (the same claim in the `ProposalScheduler` javadoc,
+`proposal/ProposalScheduler.java:45-50`, is corrected in the same pass); the `Verified against …`
+note stamped with DEV-65. `#data` and the endpoint list are checked and left unchanged (no schema,
+no endpoint).
 
 #### 2. Infrastructure decision record
 
 **File**: `context/foundation/infrastructure.md`
 
-**Intent**: The risk register still recommends the flag that caused this.
+**Intent**: The risk register still recommends the flag that caused this, and the 512 MB decision
+needs to be on record.
 
 **Contract**: The "JVM OOM-killed on 512 MB" row and Devil's-Advocate item 1 replace
-`-XX:MaxRAMPercentage=70` with "fixed caps sized from measurement, swap, pressure watchdog", linking
-`measurements.md`. While in the file, the stale "Neon free/idle tier" budget wording flagged in
-`lessons.md` is corrected.
+`-XX:MaxRAMPercentage=70` with "measured budget, fixed heap, glibc arena cap, swap, pressure
+watchdog", linking `measurements.md`, and record the owner's 2026-12-01 decision: stay on 512 MB,
+1 GB rejected; 1 GB remains the escalation if a later measurement no longer fits. While in the
+file, the stale "Neon free/idle tier" budget wording flagged in `lessons.md` is corrected.
 
 #### 3. Runbook
 
@@ -579,11 +695,13 @@ endpoint list are checked and left unchanged (no schema, no endpoint).
 
 **Intent**: Someone on call needs the budget, the signals and the switches in one place.
 
-**Contract**: A new "Memory budget and pressure watchdog" section: the budget table (copied from
-`measurements.md` with its date), how to read the curve (Loki query, Fly Prometheus query with the
-`FlyV1` auth header), what `memory_watchdog_restart` and exit code 70 mean (and that exit code 3 is a Java `OutOfMemoryError` via `ExitOnOutOfMemoryError`), how to disable the
-watchdog (`APP_MEMORY_WATCHDOG_ENABLED`), when to re-measure (any dependency that adds a large
-library; a `2doai-low-memory` alert), and the 1 GB escalation.
+**Contract**: A new "Memory budget and pressure watchdog" section: the revised budget table (copied
+from `measurements.md` with its date), how to read the curve (Loki heartbeat query in the
+`| json <fields>` form; Fly's own metrics are not in Grafana Cloud), what `memory_watchdog_restart`
+and exit code 70 mean (and that exit code 3 is a Java `OutOfMemoryError` via
+`ExitOnOutOfMemoryError`), how to disable the watchdog (`APP_MEMORY_WATCHDOG_ENABLED`), when to
+re-measure (any dependency that adds a large library; a `2doai-low-memory` alert), the correction
+levers from Phase 4 with their recovered MB, and the 1 GB escalation with the 2026-12-01 decision.
 
 #### 4. Change record
 
@@ -611,11 +729,11 @@ library; a `2doai-low-memory` alert), and the 1 GB escalation.
 
 ---
 
-## Phase 6: Seven-Day Verification
+## Phase 7: Seven-Day Verification
 
 ### Overview
 
-Prove the end state over seven days from the Phase 3 deploy and close DEV-65.
+Prove the end state over seven days from the Deploy 2 boot that passed Phase 4, and close DEV-65.
 
 ### Changes Required:
 
@@ -625,8 +743,8 @@ Prove the end state over seven days from the Phase 3 deploy and close DEV-65.
 
 **Intent**: The closing evidence next to the numbers the budget came from.
 
-**Contract**: A "7-day result" section with the window, the four figures below, and the final leak
-verdict re-evaluated over the full week with the Phase 2 rule.
+**Contract**: A "7-day result" section with the window, the figures below, and the final leak
+verdict re-evaluated over the full week with the extended rule (Phase 2 amendment).
 
 ### Success Criteria:
 
@@ -636,9 +754,9 @@ verdict re-evaluated over the full week with the Phase 2 rule.
 - No OOM kill: the same event log shows no exit with `oom_killed=true` in the window
 - No probe gap: Grafana Prometheus `min_over_time(probe_success{job="2doai"}[7d])` is 1
 - No watchdog restart: Loki `count_over_time({service="2doai", env="prod"} |= "memory_watchdog_restart" [7d])` is 0
-- Headroom held: Fly Prometheus `min_over_time(fly_instance_memory_mem_available{app="2doai"}[7d]) / 1048576` (bytes → MB) is above twice the watchdog floor, and Loki `max(max_over_time({service="2doai", env="prod"} |= "heartbeat" | json | event="heartbeat" | unwrap psi_full_avg60 [7d]))` is below the watchdog's `psi-full-threshold` (10)
+- Headroom held: Loki `min(min_over_time({service="2doai", env="prod"} |= "heartbeat" | json mem_available_mb, event | event="heartbeat" | unwrap mem_available_mb [7d]))` is above 30 (floor + 10), and `max(max_over_time(… unwrap psi_full_avg60 [7d]))` is below the watchdog's `psi-full-threshold` (10)
 - No heartbeat gap: no 15-minute bucket in the window without an `event="heartbeat"` line
-- Leak verdict over the week is recorded in `measurements.md` using the Phase 2 rule
+- Leak verdict over the week is recorded in `measurements.md` using the extended rule
 
 #### Manual Verification:
 
@@ -646,8 +764,9 @@ verdict re-evaluated over the full week with the Phase 2 rule.
 
 **Implementation Note**: Backend deploys are frozen for the window. Frontend-only and docs-only
 merges are fine — the deploy job's `changes` step skips them, so the JVM keeps running. If any check
-fails, do not close DEV-65: record the failure in `measurements.md`, return to the Phase 2 gate with
-the new data, and restart the 7-day window after the correcting deploy.
+fails, do not close DEV-65: record the failure in `measurements.md`, return to the Phase 4 gate with
+the new data, and restart the 7-day window after the correcting deploy. After DEV-65 closes, turning
+NMT off (−8 MB) is a separate follow-up issue.
 
 ---
 
@@ -666,19 +785,20 @@ the new data, and restart the 7-day window after the correcting deploy.
 
 - Existing `LokiLogLineTest` extended with one heartbeat line, to pin that the memory keys come out as top-level JSON numbers.
 - Existing `LoggingProfileTest` / `HealthProbeApiTest` stay green — the watchdog is not a health contributor and must not join the liveness group.
-- Container-level checks in Phase 3 (boot inside 461 MB; forced watchdog exit with code 70, and its line captured by a local Loki stand-in).
+- Container-level checks in Phase 3 (boot inside 461 MB with `MALLOC_ARENA_MAX=2` and the 96 MB heap; forced watchdog exit with code 70, and its line captured by a local Loki stand-in).
 
 ### Manual Testing Steps:
 
-1. Owner reads the `tofu plan` and applies it (Phase 4).
-2. Owner confirms the test notification on Telegram and e-mail (Phase 4).
-3. Owner decides on 1 GB only if the Phase 2 gate asks.
+1. Owner reads the `tofu plan` and applies it (Phase 5).
+2. Owner confirms the test notification on Telegram and e-mail (Phase 5).
+3. Owner picks a correction lever only if the Phase 4 gate says *Does not fit* (1 GB was decided on 2026-12-01: rejected).
 
 ## Performance Considerations
 
 - NMT `summary` costs a few percent of allocation speed and a few MB; acceptable at this load and it stays on, because it is the only split of native memory available without `jcmd`.
-- `-XX:+AlwaysPreTouch` with `-Xms` = `-Xmx` lengthens boot slightly (touching ~130–200 MB). The Fly check's `grace_period` is 30 s; if the Phase 3 container check shows boot beyond ~25 s, raise `grace_period` in the same commit.
-- A fixed, smaller heap means more frequent collections. Phase 2's ≤ 60 % live-heap rule keeps SerialGC out of back-to-back full collections.
+- `-XX:+AlwaysPreTouch` with `-Xms` = `-Xmx` lengthens boot slightly (touching 96 MB). The Fly check's `grace_period` is 30 s; if the Phase 3 container check shows boot beyond ~25 s, raise `grace_period` in the same commit.
+- A fixed 96 MB heap means more frequent collections. The ≤ 60 % live-heap rule (live peak 45 MB = 47 %) keeps SerialGC out of back-to-back full collections; a burst beyond it is a Java OOM, which exits (code 3) and restarts.
+- `MALLOC_ARENA_MAX=2` can add malloc lock contention under many native-allocating threads; at 1 vCPU and ≤ 20 request threads it is not measurable.
 - Swap on a shared-CPU machine is slow. It is a buffer for spikes; sustained `swap_used_mb` growth is a signal the budget is wrong, and the low-memory alert will already be firing.
 - The heartbeat adds two small file reads and a few MXBean calls every 5 minutes — nothing touches the database, so Neon's idle window is unaffected (`lessons.md`).
 
@@ -715,71 +835,86 @@ the new data, and restart the 7-day window after the correcting deploy.
 - [x] 1.4 CI guard holds locally — 1601a90
 - [x] 1.5 Image carries the flags — 1601a90
 - [x] 1.6 The image runs under the provisional heap — 1601a90
-- [x] 1.7 Deploy is live with swap
-- [x] 1.8 Heartbeat carries memory in prod
-- [x] 1.9 Hourly line arrives
+- [x] 1.7 Deploy is live with swap — 96d21de
+- [x] 1.8 Heartbeat carries memory in prod — 96d21de
+- [x] 1.9 Hourly line arrives — 96d21de
 
 ### Phase 2: Measure and Decide
 
 #### Automated
 
-- [x] 2.1 Soak window is long enough
-- [x] 2.2 Data is complete
-- [x] 2.3 measurements.md exists with all sections and numbers
-- [ ] 2.4 Budget is consistent
-- [x] 2.5 No stall during the soak
+- [x] 2.1 Soak window is long enough — 96d21de
+- [x] 2.2 Data is complete — 96d21de
+- [x] 2.3 measurements.md exists with all sections and numbers — 96d21de
+- [x] 2.4 Budget is consistent
+- [x] 2.5 No stall during the soak — 96d21de
 
 #### Manual
 
-- [x] 2.6 If the gate is Does not fit: the owner approves or rejects scaling to 1 GB
+- [x] 2.6 If the gate is Does not fit: the owner approves or rejects scaling to 1 GB — 96d21de
 
-### Phase 3: Final Budget and Pressure Watchdog (Deploy 2)
+### Phase 3: Fitted Budget and Pressure Watchdog (Deploy 2)
 
 #### Automated
 
-- [ ] 3.1 Backend tests pass
-- [ ] 3.2 Watchdog behaviour is pinned
-- [ ] 3.3 Docs structure test passes
-- [ ] 3.4 Image carries the final flags
-- [ ] 3.5 The image boots inside the budget
-- [ ] 3.6 Watchdog exits non-zero for real
+- [x] 3.1 Backend tests pass
+- [x] 3.2 Watchdog behaviour is pinned
+- [x] 3.3 Docs structure test passes
+- [x] 3.4 Image carries the final flags
+- [x] 3.5 The image boots inside the budget
+- [x] 3.6 Watchdog exits non-zero for real
 - [ ] 3.7 Deploy is healthy
 - [ ] 3.8 No watchdog restart in the first hour
 - [ ] 3.9 First e-mail no longer eats the headroom
 
-### Phase 4: Alerts in thedariusz-ops
+### Phase 4: Re-measure on Deploy 2
 
 #### Automated
 
-- [ ] 4.1 Configuration is valid
-- [ ] 4.2 The plan adds exactly the two rules
-- [ ] 4.3 Both queries return data against prod
-- [ ] 4.4 After apply, both rules exist and are healthy
+- [ ] 4.1 Soak window is long enough
+- [ ] 4.2 Data is complete
+- [ ] 4.3 The Deploy 2 soak section exists with all six parts
+- [ ] 4.4 The arena cap worked
+- [ ] 4.5 Budget fits
+- [ ] 4.6 No stall during the soak
 
 #### Manual
 
-- [ ] 4.5 The owner reads the tofu plan output and runs tofu apply
-- [ ] 4.6 A test notification from 2doai-memory-restart reaches Telegram and e-mail
+- [ ] 4.7 If the gate is Does not fit: the owner picks the correction lever
 
-### Phase 5: Documentation
-
-#### Automated
-
-- [ ] 5.1 Docs structure test passes
-- [ ] 5.2 No document still presents the percentage flag as current
-- [ ] 5.3 Every new class is on the page
-- [ ] 5.4 The drift ledger is stamped
-- [ ] 5.5 Mermaid still renders
-- [ ] 5.6 Full gate is green
-
-### Phase 6: Seven-Day Verification
+### Phase 5: Alerts in thedariusz-ops
 
 #### Automated
 
-- [ ] 6.1 The window is one uninterrupted boot of ≥ 7 d
-- [ ] 6.2 No OOM kill
-- [ ] 6.3 No probe gap
-- [ ] 6.4 No watchdog restart
-- [ ] 6.5 Headroom held
-- [ ] 6.6 No heartbeat gap
-- [ ] 6.7 Leak verdict over the week is recorded
+- [ ] 5.1 Configuration is valid
+- [ ] 5.2 The plan adds exactly the two rules
+- [ ] 5.3 Both queries return data against prod
+- [ ] 5.4 After apply, both rules exist and are healthy
+
+#### Manual
+
+- [ ] 5.5 The owner reads the tofu plan output and runs tofu apply
+- [ ] 5.6 A test notification from 2doai-memory-restart reaches Telegram and e-mail
+
+### Phase 6: Documentation
+
+#### Automated
+
+- [ ] 6.1 Docs structure test passes
+- [ ] 6.2 No document still presents the percentage flag as current
+- [ ] 6.3 Every new class is on the page
+- [ ] 6.4 The drift ledger is stamped
+- [ ] 6.5 Mermaid still renders
+- [ ] 6.6 Full gate is green
+
+### Phase 7: Seven-Day Verification
+
+#### Automated
+
+- [ ] 7.1 The window is one uninterrupted boot of ≥ 7 d
+- [ ] 7.2 No OOM kill
+- [ ] 7.3 No probe gap
+- [ ] 7.4 No watchdog restart
+- [ ] 7.5 Headroom held
+- [ ] 7.6 No heartbeat gap
+- [ ] 7.7 Leak verdict over the week is recorded

@@ -57,22 +57,30 @@ jobs:
             || { echo "::error file=backend/fly.toml::no top-level 'swap_size_mb' declared"; exit 1; }
 
       - name: fly.toml declares the on-failure restart policy
-        # DEV-65: ExitOnOutOfMemoryError (and, from deploy 2, the memory watchdog) recover by exiting non-zero;
+        # DEV-65: ExitOnOutOfMemoryError and the memory watchdog recover by exiting non-zero;
         # only this policy turns that exit into a restart.
         run: |
           awk '/^\[\[restart\]\]/{r=1;next} /^\[/{r=0} r && /^[[:space:]]*policy[[:space:]]*=[[:space:]]*"on-failure"/{ok=1} END{exit !ok}' \
             backend/fly.toml \
             || { echo "::error file=backend/fly.toml::no [[restart]] section with policy = \"on-failure\""; exit 1; }
 
-      - name: Dockerfile caps the heap and exits on OutOfMemoryError
-        # DEV-65: a percentage-sized heap overcommitted the 512 MB machine; a fixed -Xmx is the budget,
-        # and ExitOnOutOfMemoryError makes a Java OOM restart the app instead of leaving it half-alive.
+      - name: Dockerfile fixes the heap, caps metaspace and exits on OutOfMemoryError
+        # DEV-65: a percentage-sized heap overcommitted the 512 MB machine. The memory budget is a fixed
+        # heap claimed at boot (-Xms = -Xmx, AlwaysPreTouch) with a ceiling on metaspace, and
+        # ExitOnOutOfMemoryError makes a Java OOM restart the app instead of leaving it half-alive.
         run: |
           entry=$(grep '^ENTRYPOINT' backend/Dockerfile)
-          for flag in '"-Xmx' '"-XX:+ExitOnOutOfMemoryError"'; do
+          for flag in '"-Xms' '"-Xmx' '"-XX:+AlwaysPreTouch"' '"-XX:MaxMetaspaceSize=' '"-XX:+ExitOnOutOfMemoryError"'; do
             printf '%s' "$entry" | grep -qF -- "$flag" \
               || { echo "::error file=backend/Dockerfile::ENTRYPOINT lacks $flag"; exit 1; }
           done
+
+      - name: fly.toml caps glibc malloc arenas
+        # DEV-65: untracked native memory (glibc arenas) is the budget row that only fits with this cap;
+        # dropping it silently undoes the memory budget.
+        run: |
+          grep -qE '^[[:space:]]*MALLOC_ARENA_MAX[[:space:]]*=' backend/fly.toml \
+            || { echo "::error file=backend/fly.toml::no MALLOC_ARENA_MAX in [env]"; exit 1; }
 
       # Not the only secret scanning any more — the repo went public 2026-08-03,
       # which made GitHub's own secret scanning + push protection free, and both
