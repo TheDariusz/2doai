@@ -715,23 +715,23 @@ the new data, and restart the 7-day window after the correcting deploy.
 - [x] 1.4 CI guard holds locally — 1601a90
 - [x] 1.5 Image carries the flags — 1601a90
 - [x] 1.6 The image runs under the provisional heap — 1601a90
-- [ ] 1.7 Deploy is live with swap
-- [ ] 1.8 Heartbeat carries memory in prod
-- [ ] 1.9 Hourly line arrives
+- [x] 1.7 Deploy is live with swap
+- [x] 1.8 Heartbeat carries memory in prod
+- [x] 1.9 Hourly line arrives
 
 ### Phase 2: Measure and Decide
 
 #### Automated
 
-- [ ] 2.1 Soak window is long enough
-- [ ] 2.2 Data is complete
-- [ ] 2.3 measurements.md exists with all sections and numbers
+- [x] 2.1 Soak window is long enough
+- [x] 2.2 Data is complete
+- [x] 2.3 measurements.md exists with all sections and numbers
 - [ ] 2.4 Budget is consistent
-- [ ] 2.5 No stall during the soak
+- [x] 2.5 No stall during the soak
 
 #### Manual
 
-- [ ] 2.6 If the gate is Does not fit: the owner approves or rejects scaling to 1 GB
+- [x] 2.6 If the gate is Does not fit: the owner approves or rejects scaling to 1 GB
 
 ### Phase 3: Final Budget and Pressure Watchdog (Deploy 2)
 
