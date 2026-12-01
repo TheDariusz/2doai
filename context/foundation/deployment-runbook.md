@@ -615,6 +615,80 @@ outage never blocks a request or the scheduler thread.
 Two events are what the alert rules in thedariusz-ops key on: `user_registered` (an address was
 proved, logged after the verification commits) and `heartbeat` (every 5 minutes).
 
+## Memory budget and pressure watchdog
+
+DEV-65 (`context/changes/prod-memory-oom/`). The 512 MB machine offers 461 MB (`MemTotal`). The JVM
+runs on a budget made from measured numbers, not from a percentage of RAM. Owner decision,
+2026-12-01: **stay on 512 MB**. 1 GB was rejected, and it is the escalation if a later measurement no
+longer fits.
+
+**Budget** (revised rule, 2026-12-01; first-soak peaks; the source is
+[measurements.md](../changes/prod-memory-oom/measurements.md), "Revised budget (512 MB)"):
+
+| Pool | Budget row (MB) | Hard ceiling |
+| --- | ---: | --- |
+| OS + Fly init | 60 | — |
+| JVM file working set | 21 | — |
+| Metaspace | 117 | `-XX:MaxMetaspaceSize=160m` (caps non-class + class space) |
+| Code cache | 37 | `-XX:ReservedCodeCacheSize=48m` |
+| Direct memory | 0 | `-XX:MaxDirectMemorySize=32m` |
+| Thread stacks | 6 | `server.tomcat.threads.max=20` |
+| Other JVM native | 61 | — |
+| Untracked native (glibc) | ≤ 43 (measured peak ≤ 39) | `MALLOC_ARENA_MAX=2` |
+| Safety margin | 20 | swap 512 MB and the watchdog |
+| Heap | 96 | `-Xms96m -Xmx96m -XX:+AlwaysPreTouch` |
+| **Total** | **≤ 461** | |
+
+The flags are in `backend/Dockerfile`; swap, the arena cap, the restart policy and the watchdog
+switch are in `backend/fly.toml`. CI (`repo-checks.yml`) fails if any of them disappears.
+
+**Reading the curve.** Fly's own memory metrics are not in Grafana Cloud; the heartbeat carries the
+figures instead. Name the fields you need after `| json`: a bare `| json` over a long range turns
+every field into a label and exceeds the 500-series limit.
+
+```logql
+min(min_over_time({service="2doai", env="prod"} |= "heartbeat" | json mem_available_mb, event
+  | event="heartbeat" | unwrap mem_available_mb [1h]))
+```
+
+Other useful fields: `rss_anon_mb`, `rss_file_mb`, `swap_used_mb`, `psi_full_avg60`,
+`heap_used_mb`. The hourly `event="nmt_summary"` line has `heap_live_mb` (the leak signal) and
+`nmt_<category>_mb`. Untracked native is `rss_anon_mb + vm_swap_mb − (nmt_total_committed_mb −
+nmt_shared_class_space_mb)` from one such line.
+
+**Exit codes in `fly machine status`.**
+
+- **70**: the pressure watchdog. `MemAvailable` stayed under 20 MB while `full avg60` pressure was at
+  or above 10 %, four samples 30 s apart. Loki has an `event="memory_watchdog_restart"` line with the
+  figures.
+- **3**: a Java `OutOfMemoryError` (heap or metaspace), via `-XX:+ExitOnOutOfMemoryError`.
+- **137 with `oom_killed=true`**: the kernel killed the process. The budget no longer holds, so
+  re-measure.
+
+Each of these exits spends one of the `[[restart]]` policy's 10 retries. If they run out, the machine
+stays stopped: start it with `fly machine start <id> -a 2doai`, then find out why it kept exiting.
+
+**Switching the watchdog off.** Set `APP_MEMORY_WATCHDOG_ENABLED = "false"` in `fly.toml` `[env]`
+and deploy. The thresholds have defaults in `MemoryWatchdogProperties`. They can be overridden with
+`APP_MEMORY_WATCHDOG_FLOOR_MB`, `…_PSI_FULL_THRESHOLD`, `…_CONSECUTIVE_SAMPLES`, `…_SAMPLE_INTERVAL`
+and `…_BOOT_GRACE`.
+
+**When to re-measure** (a 24 h soak, then the budget table again):
+
+- after adding a dependency that brings a large library (an SDK, a PDF or image library, a second
+  HTTP client);
+- after any `2doai-low-memory` alert, or any watchdog or OOM restart.
+
+**Correction levers** if a re-measure does not fit, by megabytes recovered:
+
+| Lever | Recovers |
+| --- | ---: |
+| Turn NMT off (`-XX:NativeMemoryTracking`) | about 8 MB |
+| C1-only JIT (`-XX:TieredStopAtLevel=1`) | about 10–15 MB |
+| Heap 96 → 88 MB | 8 MB |
+| A smaller code-cache ceiling | depends on the measured peak |
+| Scale `[[vm]] memory` to 1 GB (owner decision; rejected 2026-12-01) | about 500 MB |
+
 ## Verification checklist (the full chain)
 
 | Check | Command | Expected |

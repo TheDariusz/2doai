@@ -222,7 +222,7 @@
         <tr><th scope="row">Proactive proposal loop</th><td><span class="badge badge-live">implemented</span></td><td>Sonnet phrases the picked entry, the proposal is stored (at most one pending per user), the four FR-013 answers act on the entry, and <code>STARTING</code> returns FR-014's bullets — all behind the manual trigger on <code>/goals</code> (S-04b). Completing or withdrawing an entry from the list closes the proposal waiting on it as <code>ENTRY_CLOSED</code>, in the same transaction</td></tr>
         <tr><th scope="row">Natural-rhythm return</th><td><span class="badge badge-live">implemented</span></td><td>The non-fixed cycle that decides <em>when</em> to ask (S-05): a per-account moment drawn 2–7 days out inside daytime hours, held in memory and backed by <code>app_user.next_proposal_at</code>, firing <code>ProposalService.proposeScheduled</code> without anyone pressing anything. Since DEV-51 an account joins that cycle when its address is proved rather than when it registers, so the one loop that writes unprompted only ever holds mailboxes somebody confirmed. What comes back is emailed and waits in the app at <code>GET /api/proposals/pending</code>. Its text is the one server-generated sentence still Polish for every account — the accepted FR-009 exception, named at that one seam</td></tr>
         <tr><th scope="row">Due-date reminder</th><td><span class="badge badge-live">implemented</span></td><td>One e-mail per dated task, in the account's language, at a moment the user set (DEV-63): the morning of the due day for a date-only task, or the due time minus its lead (<code>AT_TIME</code>, <code>FIFTEEN_MINUTES</code>, <code>ONE_HOUR</code>, <code>MORNING_OF</code>) for a timed one. A separate mechanism from the proposal loop — <code>ReminderScheduler</code> holds the pending reminders in memory, kept current by goal events, and stamps <code>goal.reminder_sent_at</code> in a short transaction before it sends. It never touches the pending proposal, the rhythm or AI memory, and a reminder missed past its due moment is dropped, not sent late</td></tr>
-        <tr><th scope="row">Observability</th><td><span class="badge badge-live">implemented</span></td><td>In production (the <code>prod</code> profile <code>fly.toml</code> switches on) every log line is also pushed as JSON to the shared Grafana Cloud Loki stack, labelled <code>service=2doai</code>, <code>env=prod</code> and a lowercase <code>level</code>. Two lines exist for the owner's alerts: <code>user_registered</code>, after a verification commits, and a five-minute <code>heartbeat</code>, so that silence is visible (DEV-58). Rules, checks and dashboards live in the thedariusz-ops repository, not here</td></tr>
+        <tr><th scope="row">Observability</th><td><span class="badge badge-live">implemented</span></td><td>In production (the <code>prod</code> profile <code>fly.toml</code> switches on) every log line is also pushed as JSON to the shared Grafana Cloud Loki stack, labelled <code>service=2doai</code>, <code>env=prod</code> and a lowercase <code>level</code>. Two lines exist for the owner's alerts: <code>user_registered</code>, after a verification commits, and a five-minute <code>heartbeat</code>, so that silence is visible (DEV-58). Since DEV-65 the heartbeat also carries the memory curve, an hourly <code>nmt_summary</code> line splits native memory by category, and a pressure watchdog restarts the app on purpose (exit code 70) when the machine runs out of memory under real pressure. The JVM runs on a measured memory budget for the 512 MB machine. Rules, checks and dashboards live in the thedariusz-ops repository, not here</td></tr>
         <tr><th scope="row">PWA/offline behavior</th><td><span class="badge badge-planned">planned</span></td><td>Roadmap slice S-10. Installing to the home screen already works — a web manifest and PNG icons, so iOS opens the app standalone — but nothing is cached, so it is still online-only</td></tr>
       </tbody>
     </table>
@@ -321,6 +321,18 @@
   canonical in the <a href="../context/foundation/prd.md">PRD</a>,
   <a href="../context/foundation/roadmap.md">roadmap</a>, and
   <a href="../context/foundation/data-model.md">data model</a>.</p>
+  <p class="note">Verified against DEV-65 (<code>prod-memory-oom</code>) on 2026-12-01 — backend
+  and deploy configuration only, no schema change and no endpoint. The production machine froze every
+  one to two days because the JVM was allowed more memory than the 512 MB machine has. Deploy 1 put the
+  memory curve on the heartbeat and added the hourly <code>nmt_summary</code>, swap and a declared restart
+  policy. Deploy 2 runs the JVM on a measured budget (fixed 96 MB heap, ceilings, glibc arena cap) and
+  adds <code>MemoryWatchdog</code>. Walked: the overview Observability row, the code map, the
+  <code>observability</code> prose and class diagram, the backend terms (memory budget, pressure
+  watchdog), a new memory-pressure flow, the runtime note on Fly memory, and the roadmap card and
+  glossary row. One earlier claim is corrected in two places (the runtime note and the
+  natural-rhythm flow): a dead scheduler tick does not "become a Fly restart", because Fly's HTTP
+  check only routes traffic. <code>#data</code> and the endpoint list are
+  unchanged.</p>
   <p class="note">Verified against DEV-64 on 2026-11-27 — a frontend-only fix found in production.
   A browser signed in by the remember-me cookie could still open <code>/login</code>, ask for a code,
   and be forwarded into the app by <code>/verify</code>, which read as a sign-in that skipped the code
@@ -572,10 +584,22 @@ flowchart LR
   inside the same Fly machine, which is why the diagram has no fourth box: <code>fly.toml</code> pins
   exactly one machine, so there is nothing to elect and nothing to lock. That thread is also the
   <code>proposalScheduler</code> liveness indicator, so a tick that stops while the web server keeps
-  answering becomes a restart rather than silence. Since DEV-63 the due-date reminder's tick runs on
+  answering turns Fly's health check red, and because the heartbeat shares the thread, the owner gets
+  a silence alert. It does <em>not</em> restart the machine: Fly's HTTP check only decides whether traffic is
+  routed to it. Since DEV-63 the due-date reminder's tick runs on
   the same thread and is the second liveness indicator, <code>reminderScheduler</code>. Since DEV-58 it carries a second job, the
   five-minute <code>Heartbeat</code>, whose absence in Loki is what pages the owner — the outside view
   of the same liveness that the indicator gives Fly from inside.</p>
+  <p class="note">Memory on the Fly machine (DEV-65). The 512 MB machine offers 461 MB, and the JVM
+  runs on a measured budget inside it. The heap is a fixed 96 MB claimed at boot
+  (<code>-Xms96m -Xmx96m -XX:+AlwaysPreTouch</code>). Metaspace (160 MB, class space included), code cache (48 MB) and direct
+  memory (32 MB) have hard ceilings, and <code>MALLOC_ARENA_MAX=2</code> bounds glibc arenas.
+  <code>fly.toml</code> adds 512 MB of swap, so a spike turns into slowness rather than a freeze, and
+  declares the <code>on-failure</code> restart policy (ten retries). That policy is what restarts the
+  app after <code>-XX:+ExitOnOutOfMemoryError</code> (exit code 3) or after the pressure watchdog's exit
+  (code 70). <code>APP_MEMORY_WATCHDOG_ENABLED</code> in <code>fly.toml</code> is the watchdog's kill
+  switch. The budget table and the readings behind it are in
+  <a href="../context/changes/prod-memory-oom/measurements.md"><code>measurements.md</code></a>.</p>
   <h3>Target MVP runtime <span class="badge badge-planned">planned</span></h3>
   <p>The target keeps the same small deployment shape. Task/goal storage, AI orchestration, the
   natural-rhythm background process and email delivery have all since landed; what remains of this
@@ -633,7 +657,7 @@ flowchart LR
         <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/reminder"><code>backend/…/reminder</code></a></th><td>The due-date reminder (DEV-63): <code>ReminderMoment</code>, the pure function from a task's term to when its e-mail goes out and until when it still may; <code>ReminderScheduler</code>, the in-memory map, its 60-second tick and the <code>reminderScheduler</code> liveness indicator; <code>ReminderService</code>, the boot load and the fire transaction; and the reminder e-mail in both languages. It depends on <code>goal</code>, never the reverse, and shares nothing with <code>proposal</code></td><td><span class="badge badge-live">implemented</span></td></tr>
         <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/proposal"><code>backend/…/proposal</code></a></th><td>The whole proactive loop: the selection engine, the two Sonnet prompts and their template fallback, the stored <code>proposal</code> aggregate, the four answers and the two closures the app writes itself (<code>SUPERSEDED</code>, <code>ENTRY_CLOSED</code>), the three endpoints — and, since S-05, the natural-rhythm scheduler that fires without a caller and the email it sends, still Polish for every account until FR-009</td><td><span class="badge badge-live">implemented</span></td></tr>
         <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/mail"><code>backend/…/mail</code></a></th><td>The <code>EmailSender</code> outbound port and its SMTP adapter — how the app reaches a user who is not looking at it, in plain text or with an HTML alternative — and, since DEV-62, the single-worker executor code requests send on</td><td><span class="badge badge-live">implemented</span></td></tr>
-        <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/observability"><code>backend/…/observability</code></a></th><td>What the app tells the shared Loki stack beyond its ordinary lines: <code>user_registered</code> after a verification commits, the five-minute <code>heartbeat</code>, and the lowercase level the label contract needs. The shipping itself is configuration — <code>logback-spring.xml</code> and <code>logback-loki.xml</code> — under the <code>prod</code> profile only</td><td><span class="badge badge-live">implemented</span></td></tr>
+        <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/observability"><code>backend/…/observability</code></a></th><td>What the app tells the shared Loki stack beyond its ordinary lines: <code>user_registered</code> after a verification commits, the five-minute <code>heartbeat</code> with its memory figures, the hourly <code>nmt_summary</code>, and the lowercase level the label contract needs. Holds the <code>MemoryProbe</code> port and its JVM and <code>/proc</code> adapters, and <code>MemoryWatchdog</code>, which exits with code 70 under memory pressure. The shipping itself is configuration — <code>logback-spring.xml</code> and <code>logback-loki.xml</code> — under the <code>prod</code> profile only</td><td><span class="badge badge-live">implemented</span></td></tr>
         <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/ai"><code>backend/…/ai</code></a></th><td>Provider-neutral LLM port, schema contract, and Spring AI adapter</td><td><span class="badge badge-live">implemented</span></td></tr>
         <tr><th scope="row"><a href="../backend/src/main/java/com/thedariusz/todoai/ai/memory"><code>backend/…/ai/memory</code></a></th><td>Personal AI-memory aggregate, rendering, persistence, erasure adapter, and the <code>AiMemoryService</code> seam other contexts read and write it through</td><td><span class="badge badge-foundation">foundation</span></td></tr>
         <tr><th scope="row"><a href="../frontend/src"><code>frontend/src</code></a></th><td>React SPA: routing, route guard, the public landing page, auth screens (an address-only sign-in, and the code screen <code>/verify</code> that reads the mail link and opens the session, on its own in the browser that asked for the code), the header-and-rail shell over the 11 domains, the device-level theme switch, the filtered three-layer screen, and the proposal card</td><td><span class="badge badge-live">implemented</span></td></tr>
@@ -840,6 +864,18 @@ flowchart LR
     also carries the memory curve — heap, non-heap pools, threads, the process's resident set, the
     machine's available memory, swap and memory-pressure stall time — as numeric key-value pairs, a
     figure that cannot be read left out rather than sent as zero.</dd>
+    <dt>Memory budget</dt>
+    <dd>How the 461 MB that the 512 MB Fly machine really offers is split between the OS, the JVM's
+    file working set, each JVM memory pool, untracked native memory (glibc) and a 20 MB margin. Every
+    row comes from measured use (DEV-65, <code>measurements.md</code>). The heap is a fixed 96 MB claimed
+    at boot. Metaspace, code cache and direct memory have hard ceilings above their rows, and
+    <code>MALLOC_ARENA_MAX=2</code> bounds glibc arenas.</dd>
+    <dt>Pressure watchdog</dt>
+    <dd><code>MemoryWatchdog</code>: the app's own exit when available memory stays under 20 MB while
+    the kernel reports real memory pressure, four samples in a row. It logs
+    <code>event=memory_watchdog_restart</code> and halts with exit code 70, so Fly restarts the app in
+    about a minute instead of the machine freezing. Exit code 3 is a Java <code>OutOfMemoryError</code>
+    instead.</dd>
   </dl>
 
   <h3>Architectural roles</h3>
@@ -2014,6 +2050,21 @@ classDiagram
   <code>psi_full_avg60</code> reaches Loki as a quoted decimal (loki4j writes only integers as JSON
   numbers); LogQL's <code>| json | unwrap</code> parses it all the same. The console pattern carries the same
   pairs, so <code>fly logs</code> shows the figures when Loki cannot.</p>
+  <p><strong>Pressure watchdog (DEV-65, deploy 2).</strong> The memory budget leaves a 20 MB margin.
+  Swap absorbs the small spikes, and <code>MemoryWatchdog</code> handles a real collapse. On its own
+  daemon thread (never Boot's shared scheduler thread, which is the one that stops during a stall) it
+  reads <code>MemAvailable</code> and <code>full avg60</code> through <code>MemoryProbe</code> every
+  30 s. A reading breaches when available memory is under the floor (20 MB) <em>and</em> pressure is at
+  or above 10 %, because with swap, low <code>MemAvailable</code> alone is not pressure. Where the kernel
+  has no pressure file, low memory alone breaches. Four breaches in a row log
+  <code>event=memory_watchdog_restart</code> at <code>error</code>, and the <code>Terminator</code> seam
+  takes over: <code>HaltingTerminator</code> waits 7 s so loki4j's 5 s batch goes out, stops Logback
+  with a 3 s bound, and calls <code>Runtime.halt(70)</code>. Exit code 70 keeps the cause apart from
+  <code>ExitOnOutOfMemoryError</code>'s 3. The declared <code>on-failure</code> restart policy in
+  <code>fly.toml</code> brings the app back. It stays idle for 10 minutes after the app is ready, so a
+  breach at boot cannot use up Fly's ten restart retries. <code>MemoryWatchdogProperties</code> holds
+  the thresholds; the watchdog is off by default and <code>APP_MEMORY_WATCHDOG_ENABLED</code> in
+  <code>fly.toml</code> switches it on in production only.</p>
   <pre class="mermaid">
 classDiagram
   class RegistrationAuditLogger {
@@ -2049,6 +2100,22 @@ classDiagram
     &lt;&lt;outbound adapter&gt;&gt;
     /proc self/status, meminfo, pressure/memory — empty off Linux
   }
+  class MemoryWatchdog {
+    &lt;&lt;inbound adapter / clock&gt;&gt;
+    +sample() own daemon thread every 30 s — 4 breaches in a row, event=memory_watchdog_restart, exit 70
+  }
+  class MemoryWatchdogProperties {
+    &lt;&lt;value object&gt;&gt;
+    enabled false, floor 20 MB, PSI full 10 %, 4 samples, 30 s apart, boot grace 10 min
+  }
+  class Terminator {
+    &lt;&lt;port contract&gt;&gt;
+    +terminate(int exitCode)
+  }
+  class HaltingTerminator {
+    &lt;&lt;outbound adapter&gt;&gt;
+    +terminate(int) wait 7 s for the Loki batch, stop Logback within 3 s, Runtime.halt
+  }
   class FailSafeLokiAppender {
     &lt;&lt;infrastructure configuration&gt;&gt;
     +start() a loki4j start failure becomes a warning, never a failed boot
@@ -2080,6 +2147,10 @@ classDiagram
   Heartbeat --> MemoryProbe : every beat
   NativeMemoryReport --> MemoryProbe : rss anon, swap
   MemoryProbe ..> MemorySnapshot
+  MemoryWatchdog --> MemoryProbe : every sample
+  MemoryWatchdog ..> MemoryWatchdogProperties
+  MemoryWatchdog --> Terminator : after N breaches
+  Terminator &lt;|.. HaltingTerminator
   </pre>
 
   <h3>ai + ai/memory</h3>
@@ -2720,6 +2791,34 @@ sequenceDiagram
     CSC-->>Boot: ok
   end
   </pre>
+  <h4>Memory pressure restart <span class="badge badge-live">implemented</span></h4>
+  <p>DEV-65. A machine short of memory does not crash. The kernel stalls the process for half an hour
+  or more, and the JVM never sees an <code>OutOfMemoryError</code>. So the app watches the machine and
+  exits on purpose, and Fly's <code>on-failure</code> policy brings it back. The watchdog stays idle
+  for ten minutes after the app is ready, so a breach at boot cannot use up the ten restart retries.</p>
+  <pre class="mermaid">
+sequenceDiagram
+  participant WD as MemoryWatchdog — own daemon thread, every 30 s
+  participant MP as MemoryProbe → /proc
+  participant LOKI as Loki (loki4j, 5 s batches)
+  participant HT as HaltingTerminator
+  participant FLY as Fly machine — on-failure restart policy
+  loop every sample after the 10-minute boot grace
+    WD->>MP: read()
+    MP-->>WD: MemAvailable and PSI full avg60
+    alt under 20 MB and pressure at or above 10 percent (low memory alone if there is no PSI file)
+      WD->>WD: one more breach in a row
+    else anything else, or a failed read
+      WD->>WD: reset the count
+    end
+  end
+  Note over WD: four breaches in a row
+  WD->>LOKI: event=memory_watchdog_restart at error
+  WD->>HT: terminate(70)
+  HT->>HT: wait 7 s for the batch, stop Logback within 3 s
+  HT->>FLY: Runtime.halt(70), no shutdown hooks
+  FLY->>FLY: restart the app — one of ten retries
+  </pre>
   <h3>AI and product</h3>
   <h4>Category auto-tag on capture <span class="badge badge-planned">planned</span></h4>
   <p>S-09 replaces the manual category picker, not the storage: capture already lands on the goals
@@ -2866,7 +2965,10 @@ sequenceDiagram
   that literally: a tick with nothing due must reach neither repository. The other half of the same
   decision is the liveness indicator, which reports the tick's own pulse from a field rather than a
   query, so the failure this feature is uniquely exposed to — the thread dying while the web server
-  keeps answering — becomes a Fly restart instead of silence.</p>
+  keeps answering — turns the liveness check red instead of staying invisible. That is not a restart:
+  Fly's HTTP check only routes traffic. What reaches the owner is the heartbeat's silence alert, since
+  the heartbeat runs on the same thread. A machine frozen for memory is restarted only by the pressure
+  watchdog's own exit (see Operational guardrails).</p>
 
   <h4>Due-date reminder <span class="badge badge-live">implemented</span></h4>
   <p>DEV-63's flow borrows the shape of the one above and none of its steps. The moment comes from
@@ -3298,7 +3400,8 @@ flowchart TB
   <div class="card"><strong>Observability</strong> <span class="badge badge-live">implemented</span><br>Production
   logs in the owner's shared Grafana Cloud Loki stack, a <code>user_registered</code> line after each
   committed verification and a five-minute heartbeat (DEV-58), so a new account and a silent app both
-  reach the owner without anyone reading <code>fly logs</code>.</div>
+  reach the owner without anyone reading <code>fly logs</code>. Since DEV-65 the heartbeat carries the
+  memory curve, and a pressure watchdog restarts the app before the machine can freeze.</div>
   <div class="card"><strong>Onboarding memory seed</strong> <span class="badge badge-planned">planned</span><br>The
   durable profile facts that would let a proposal know who it is talking to. Memory currently fills
   from proposal answers alone, so early prompts carry an episodic log and no profile.</div>
@@ -3341,7 +3444,7 @@ flowchart TB
         <tr><th scope="row">AppLanguage</th><td>The two languages the app writes to a person in, <code>PL</code> and <code>EN</code>. Persisted by <code>name()</code> in <code>app_user.preferred_language</code> and carried on the wire as the same two letters, not a BCP 47 tag. <code>DEFAULT = EN</code> is what a <em>request</em> naming nothing known resolves to; a null <em>account</em> column reads as Polish instead, and the two rules must stay separate.</td></tr>
         <tr><th scope="row">Accept-Language</th><td>The transport half of localization: the SPA sends whatever it is currently rendering, <code>i18n/LocaleConfig</code>'s resolver negotiates it against the two supported locales, and handlers receive a plain <code>Locale</code>. The account column is the persistence half — the header cannot be asked at a moment when no request exists.</td></tr>
         <tr><th scope="row">The FR-009 gap</th><td>The accepted exception to "no leaked word": <code>ProposalService.proposeScheduled</code> passes <code>AppLanguage.PL</code> literally, so a scheduled proposal is Polish for every account until increment 2. Because the text is stored, it reaches the pending card as well as the e-mail. Pinned by <code>ScheduledProposalTest</code> so it reads as a decision, not a defect.</td></tr>
-        <tr><th scope="row">Heartbeat / user_registered</th><td>The two log events the owner's alerts key on (DEV-58), both shipped to Grafana Cloud Loki in production only: <code>heartbeat</code> every five minutes from <code>observability/Heartbeat</code>, whose fifteen-minute absence means the app went quiet, and <code>user_registered</code> from <code>RegistrationAuditLogger</code>, written only after a verification commits. Each carries at most the account's UUID.</td></tr>
+        <tr><th scope="row">Heartbeat / user_registered</th><td>The two log events the owner's alerts key on (DEV-58), both shipped to Grafana Cloud Loki in production only: <code>heartbeat</code> every five minutes from <code>observability/Heartbeat</code>, whose fifteen-minute absence means the app went quiet, and <code>user_registered</code> from <code>RegistrationAuditLogger</code>, written only after a verification commits. Each carries at most the account's UUID. Since DEV-65 the heartbeat also carries the memory figures, and two more events exist: <code>nmt_summary</code> (hourly native-memory split) and <code>memory_watchdog_restart</code> (logged just before the watchdog's exit with code 70).</td></tr>
         <tr><th scope="row">PerUserDataDeleter</th><td>Interface each module implements so FR-019 account deletion erases its per-user rows; the final user delete's plain FKs fail loudly if one is missing.</td></tr>
         <tr><th scope="row">Session model</th><td>Server-side session cookie (<code>HttpOnly; Secure; SameSite=Strict</code>), held in-memory on the single Fly machine for up to 30 days idle. Not JWT; never DB-backed (Neon autosuspend). Since DEV-62 a <code>remember-me</code> cookie, backed by <code>remember_me_token</code> and read only when no session is alive, opens a new session after a browser restart or a deploy.</td></tr>
         <tr><th scope="row">Remember-me token</th><td>One remembered browser (DEV-62): a <code>remember_me_token</code> row named by the cookie's series, matched by its value, valid 90 days from last use. It never rotates, because two requests carrying one cookie are normal (restored tabs, StrictMode), and every refusal is an anonymous 401, never a 500. Logout and account deletion revoke every token of the user.</td></tr>

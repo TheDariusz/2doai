@@ -18,6 +18,17 @@ swap_size_mb = 512
   # LOKI_TOKEN (deployment-runbook.md, Phase 9).
   LOKI_PUSH_URL = "https://logs-prod-025.grafana.net/loki/api/v1/push"
   LOKI_USER = "1865276"
+  # glibc arena cap (DEV-65). Untracked native memory reached a 54 MB peak and was still rising in the
+  # first soak. On one vCPU glibc still creates up to 8 malloc arenas and fragments them. The memory
+  # budget allows 39 MB, so this cap is what makes the budget fit
+  # (context/changes/prod-memory-oom/measurements.md, "Revised budget"). It applies to the JVM at
+  # start; no code reads it. Guarded by repo-checks.yml.
+  MALLOC_ARENA_MAX = "2"
+  # Kill switch for the memory watchdog (DEV-65, observability/MemoryWatchdog): it exits with code 70
+  # when MemAvailable stays under 20 MB while the machine is under real memory pressure, and the
+  # [[restart]] policy below brings the app back. Set to "false" and deploy to switch it off; dev and
+  # tests leave it off by default.
+  APP_MEMORY_WATCHDOG_ENABLED = "true"
 
 [build]
 
@@ -45,7 +56,7 @@ swap_size_mb = 512
   memory = "512mb"                # pinned so a redeploy can't silently revert to 256MB
 
 # Load-bearing (DEV-65): every self-heal is a non-zero exit that this policy turns into a restart —
-# -XX:+ExitOnOutOfMemoryError (exit 3) and, from deploy 2, the memory watchdog (exit 70). Declared here, not left to
+# -XX:+ExitOnOutOfMemoryError (exit 3) and the memory watchdog (exit 70). Declared here, not left to
 # live machine state, for the same reason [[vm]] memory is. Each such exit spends one retry.
 [[restart]]
   policy = "on-failure"
