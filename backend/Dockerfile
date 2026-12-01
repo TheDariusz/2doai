@@ -20,7 +20,9 @@ EXPOSE 8080
 # pool cannot grow without limit. They are not budget rows and are not added to the sum.
 #   -Xms96m -Xmx96m -XX:+AlwaysPreTouch  fixed heap claimed at boot, so the footprint is flat from the
 #                                       start (peak live heap 45 MB, which is 47 % of 96)
-#   -XX:MaxMetaspaceSize=136m           first-soak peak 106 x 1.25, rounded up to 8; an OOM here exits 3
+#   -XX:MaxMetaspaceSize=160m           first-soak peak of metaspace_used_mb, 123 (non-class 106 + class
+#                                       space 19 in NMT terms; the flag caps both) x 1.25, rounded up to 8;
+#                                       an OOM here exits 3
 #   -XX:ReservedCodeCacheSize=48m       peak 33 plus room for first-use compilation; a full code cache
 #                                       only stops the JIT and logs a warning
 #   -XX:MaxDirectMemorySize=32m         measured 0; generous because a "Direct buffer memory" OOM is
@@ -31,4 +33,4 @@ EXPOSE 8080
 #                                       follow-up (about 8 MB)
 # -Xss and the JIT mode stay at their defaults (owner decision, 2026-12-01). glibc arenas are capped in
 # fly.toml (MALLOC_ARENA_MAX). Guarded by repo-checks.yml.
-ENTRYPOINT ["java", "-Xms96m", "-Xmx96m", "-XX:+AlwaysPreTouch", "-XX:MaxMetaspaceSize=136m", "-XX:ReservedCodeCacheSize=48m", "-XX:MaxDirectMemorySize=32m", "-XX:+ExitOnOutOfMemoryError", "-XX:NativeMemoryTracking=summary", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-Xms96m", "-Xmx96m", "-XX:+AlwaysPreTouch", "-XX:MaxMetaspaceSize=160m", "-XX:ReservedCodeCacheSize=48m", "-XX:MaxDirectMemorySize=32m", "-XX:+ExitOnOutOfMemoryError", "-XX:NativeMemoryTracking=summary", "-jar", "app.jar"]

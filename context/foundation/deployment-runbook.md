@@ -629,7 +629,7 @@ longer fits.
 | --- | ---: | --- |
 | OS + Fly init | 60 | — |
 | JVM file working set | 21 | — |
-| Metaspace | 117 | `-XX:MaxMetaspaceSize=136m` |
+| Metaspace | 117 | `-XX:MaxMetaspaceSize=160m` (caps non-class + class space) |
 | Code cache | 37 | `-XX:ReservedCodeCacheSize=48m` |
 | Direct memory | 0 | `-XX:MaxDirectMemorySize=32m` |
 | Thread stacks | 6 | `server.tomcat.threads.max=20` |

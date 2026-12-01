@@ -138,7 +138,7 @@ deliberately higher than the row, so it is not added to the sum.
 | --- | ---: | ---: | --- | --- |
 | OS + Fly init | 58 | 60 | steady state 461 − 367 − 36 = 58, rounded up to 10 | — |
 | JVM file working set | 21 | 21 | peak `rss_file_mb`, no multiplier | — |
-| Metaspace | 106 | 117 | 106 × 1.1 = 116.6 | `-XX:MaxMetaspaceSize=136m` (106 × 1.25 = 132.5, rounded up to 8) |
+| Metaspace | 106 | 117 | 106 × 1.1 = 116.6 | `-XX:MaxMetaspaceSize=160m` (123 × 1.25 = 153.75, rounded up to 8; see the note below) |
 | Code cache | 33 | 37 | 33 × 1.1 = 36.3 | `-XX:ReservedCodeCacheSize=48m` |
 | Direct memory | 0 | 0 | 0 × 1.1 | `-XX:MaxDirectMemorySize=32m` |
 | Thread stacks | 5 | 6 | 5 × 1.1 = 5.5 | `server.tomcat.threads.max=20` |
@@ -153,13 +153,21 @@ is 478 MB, which is more than 461. **The budget fits only if the arena cap bring
 39 MB or less.** This is a projection, not a proof: Phase 4 re-measures it on Deploy 2, and its gate
 lists the correction levers if the cap is not enough.
 
+**Metaspace ceiling correction (PR #86 review, 2026-12-01).** The ceiling was first set to 136m from
+NMT `Metaspace` alone (106 MB). That NMT row is non-class metaspace only; compressed class space is
+the separate NMT `Class` row (19 MB). `-XX:MaxMetaspaceSize` caps the two together, about 125 MB
+committed, and the heartbeat's `metaspace_used_mb` (the same pool) peaked at 123 MB and was still
+stepping up. 136m left about 10 % headroom instead of × 1.25, so the ceiling is now 123 × 1.25 =
+153.75, rounded up to 8: **160m**. The budget rows do not change: the Metaspace row counts non-class
+use and class space is already inside "Other JVM native", and ceilings are not added to the sum.
+
 Flag values and where each one comes from:
 
 | Setting | Value | Source row |
 | --- | --- | --- |
 | `-Xms` = `-Xmx` (Dockerfile) | 96m | Heap |
 | `-XX:+AlwaysPreTouch` (Dockerfile) | on | Heap: claimed at boot, so the footprint is flat from the start |
-| `-XX:MaxMetaspaceSize` (Dockerfile) | 136m | Metaspace ceiling |
+| `-XX:MaxMetaspaceSize` (Dockerfile) | 160m | Metaspace ceiling (non-class + class space) |
 | `-XX:ReservedCodeCacheSize` (Dockerfile) | 48m | Code-cache ceiling (peak 33 + room for first-use compilation; under 240 MB, so one non-segmented heap) |
 | `-XX:MaxDirectMemorySize` (Dockerfile) | 32m | Direct-memory ceiling (must never be the binding limit: a "Direct buffer memory" OOM bypasses `ExitOnOutOfMemoryError`) |
 | `server.tomcat.threads.max` (application.properties) | 20 | Thread stacks |
