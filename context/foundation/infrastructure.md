@@ -51,7 +51,7 @@ Evaluated at the user's request. The one tier that matched the shape — **App R
 
 ### Devil's Advocate — Weaknesses
 
-1. **JVM OOM on the cheap tier.** Spring Boot 4 + Hibernate + an AI client on 256 MB gets OOM-killed; 512 MB is the floor and may be tight under real load (budget for 1 GB / ~€5.70/mo).
+1. **JVM OOM on the cheap tier.** Spring Boot 4 + Hibernate + an AI client on 256 MB gets OOM-killed, and 512 MB is the floor. DEV-65 proved how tight 512 MB is. With `-XX:MaxRAMPercentage=70` the machine froze every one to two days, and the heap ceiling was never reached. Mitigated by a **measured budget, fixed heap, glibc arena cap, swap and a pressure watchdog** ([measurements.md](../changes/prod-memory-oom/measurements.md)). **Owner decision, 2026-12-01: stay on 512 MB; 1 GB (~€5.70/mo) was rejected.** 1 GB remains the escalation if a later measurement no longer fits the budget.
 2. **Memory silently reverts.** If `[[vm]] memory` isn't pinned in `fly.toml`, a redeploy can drop back to 256 MB even after scaling up via CLI — config drift → crash loop.
 3. **No first-class rollback.** Rollback = `fly deploy --image <previous-tag>`; the agent must record the prior image digest before each deploy or recovery is fumbly.
 4. **Scale-to-zero kills the scheduler.** The single most dangerous misconfig *for this app*: if `auto_stop_machines` isn't off / `min_machines_running ≥ 1`, the machine stops when idle and FR-011 (the product's whole differentiator) silently never fires.
@@ -83,14 +83,14 @@ The backend shipped to a single 512 MB Fly machine and worked in week one. The f
 | Risk | Source | Likelihood | Impact | Mitigation |
 |---|---|---|---|---|
 | Machine scale-to-zero stops the FR-011 scheduler silently | Pre-mortem / Unknown unknowns | M | H | In `fly.toml`: `auto_stop_machines = "off"` + `[http_service] min_machines_running = 1`; add a startup log line + a liveness check that the scheduler thread is alive |
-| JVM OOM-killed on 512 MB under load | Devil's advocate | M | H | Pin `[[vm]] memory = 512`; fixed `-Xmx160m` heap ceiling with `-XX:+ExitOnOutOfMemoryError` (never a percentage of RAM: `MaxRAMPercentage=70` froze the machine, DEV-65), swap on the machine, memory figures on every heartbeat; alert on restarts |
+| JVM OOM-killed on 512 MB under load | Devil's advocate | M | H | Pin `[[vm]] memory = 512`. Run the JVM on a measured budget, fixed heap, glibc arena cap, swap and pressure watchdog (DEV-65, [measurements.md](../changes/prod-memory-oom/measurements.md)): a 96 MB pre-touched heap; ceilings on metaspace, code cache and direct memory; `MALLOC_ARENA_MAX=2`; 512 MB swap; `-XX:+ExitOnOutOfMemoryError`; and `MemoryWatchdog` (exit code 70) behind a declared `on-failure` restart policy. Never size the heap as a percentage of RAM: `MaxRAMPercentage=70` froze the machine. The memory figures are on every heartbeat, and alerts fire on low memory and on every watchdog restart. Owner decision 2026-12-01: stay on 512 MB, 1 GB rejected, 1 GB is the escalation (runbook, "Memory budget and pressure watchdog") |
 | `fly.toml` memory silently reverts to 256 MB on redeploy | Unknown unknowns | M | H | Always declare `[[vm]] memory` in `fly.toml`; never rely solely on `fly scale memory`; assert in CI |
 | Unmanaged Fly Postgres → data loss (violates durability guardrail) | Devil's advocate / Pre-mortem | M | H | Use **external managed Postgres (Neon or Supabase)** with automated backups + PITR; never use Fly's unmanaged Postgres for MVP data |
 | Rollback fumbled — no prior image tracked | Devil's advocate / Unknown unknowns | M | M | CI records the prior image digest before each deploy; document the `fly deploy --image <tag>` rollback runbook |
 | Pattern B: Fly outage/cold-start surfaces as broken app on same origin | Unknown unknowns | M | M | Frontend handles `/api/*` 5xx/timeout gracefully (retry + friendly state); keep `min_machines_running = 1` to avoid cold starts |
 | DB migration not roll-back-safe when image is reverted | Research finding | M | M | Backward-compatible migrations (expand/contract); decouple deploy from migration |
 | Single-region `ams` has no failover | Devil's advocate | L | M | Accept consciously for MVP; document; revisit at scale (out of MVP scope) |
-| No permanent free tier — small recurring cost from day one | Research finding | H | L | Budget ~€3–6/mo Fly + Neon free/idle tier; add a billing alert |
+| No permanent free tier — small recurring cost from day one | Research finding | H | L | Budget ~€3–6/mo Fly + Neon paid Launch, kept cheap by idleness (`lessons.md`); add a billing alert |
 | Cloudflare steering Pages → Workers Static Assets | Research finding | L | L | Pages is GA and not deprecated; Cloudflare commits to transparent migration. Stay on Pages for MVP; note Workers Static Assets as the forward path if starting fresh later |
 | Java 25 is very new — base-image/library lag | Research finding | L | M | Use `eclipse-temurin:25-jre`; verify Spring Boot 4.x + dependency support; pin versions |
 

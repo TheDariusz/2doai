@@ -846,7 +846,7 @@ NMT off (−8 MB) is a separate follow-up issue.
 - [x] 2.1 Soak window is long enough — 96d21de
 - [x] 2.2 Data is complete — 96d21de
 - [x] 2.3 measurements.md exists with all sections and numbers — 96d21de
-- [x] 2.4 Budget is consistent
+- [x] 2.4 Budget is consistent — cff5b3f
 - [x] 2.5 No stall during the soak — 96d21de
 
 #### Manual
@@ -857,12 +857,12 @@ NMT off (−8 MB) is a separate follow-up issue.
 
 #### Automated
 
-- [x] 3.1 Backend tests pass
-- [x] 3.2 Watchdog behaviour is pinned
-- [x] 3.3 Docs structure test passes
-- [x] 3.4 Image carries the final flags
-- [x] 3.5 The image boots inside the budget
-- [x] 3.6 Watchdog exits non-zero for real
+- [x] 3.1 Backend tests pass — cff5b3f
+- [x] 3.2 Watchdog behaviour is pinned — cff5b3f
+- [x] 3.3 Docs structure test passes — cff5b3f
+- [x] 3.4 Image carries the final flags — cff5b3f
+- [x] 3.5 The image boots inside the budget — cff5b3f
+- [x] 3.6 Watchdog exits non-zero for real — cff5b3f
 - [ ] 3.7 Deploy is healthy
 - [ ] 3.8 No watchdog restart in the first hour
 - [ ] 3.9 First e-mail no longer eats the headroom
@@ -900,12 +900,12 @@ NMT off (−8 MB) is a separate follow-up issue.
 
 #### Automated
 
-- [ ] 6.1 Docs structure test passes
-- [ ] 6.2 No document still presents the percentage flag as current
-- [ ] 6.3 Every new class is on the page
-- [ ] 6.4 The drift ledger is stamped
-- [ ] 6.5 Mermaid still renders
-- [ ] 6.6 Full gate is green
+- [x] 6.1 Docs structure test passes
+- [x] 6.2 No document still presents the percentage flag as current
+- [x] 6.3 Every new class is on the page
+- [x] 6.4 The drift ledger is stamped
+- [x] 6.5 Mermaid still renders
+- [x] 6.6 Full gate is green
 
 ### Phase 7: Seven-Day Verification
 

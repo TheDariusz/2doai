@@ -46,9 +46,11 @@ import org.springframework.stereotype.Component;
  * <p><b>It is also the {@code proposalScheduler} liveness indicator.</b> The failure this feature is
  * uniquely exposed to is the scheduler thread dying while the web server keeps answering — an app
  * that has silently stopped doing the only thing it does unprompted, with no error anywhere. Fly
- * probes liveness ({@code fly.toml}), so reporting the tick's own pulse there is what turns that into
- * a restart. It reads a field and nothing else: a probe that touched the database would undo
- * everything above, fifteen seconds at a time.
+ * probes liveness ({@code fly.toml}), so reporting the tick's own pulse there turns the check red
+ * instead of leaving the failure invisible. That is not a restart: Fly's HTTP check only decides
+ * whether traffic is routed to the machine. What reaches the owner is the heartbeat's silence alert,
+ * because the heartbeat runs on the same thread. It reads a field and nothing else: a probe that
+ * touched the database would undo everything above, fifteen seconds at a time.
  */
 @Component
 class ProposalScheduler implements HealthIndicator, PerUserDataDeleter {
