@@ -64,23 +64,33 @@ jobs:
             backend/fly.toml \
             || { echo "::error file=backend/fly.toml::no [[restart]] section with policy = \"on-failure\""; exit 1; }
 
-      - name: Dockerfile fixes the heap, caps metaspace and exits on OutOfMemoryError
+      - name: Dockerfile fixes the heap, caps metaspace, code cache and direct memory, and exits on OutOfMemoryError
         # DEV-65: a percentage-sized heap overcommitted the 512 MB machine. The memory budget is a fixed
-        # heap claimed at boot (-Xms = -Xmx, AlwaysPreTouch) with a ceiling on metaspace, and
-        # ExitOnOutOfMemoryError makes a Java OOM restart the app instead of leaving it half-alive.
+        # heap claimed at boot (-Xms = -Xmx, AlwaysPreTouch) with ceilings on metaspace, code cache and
+        # direct memory, and ExitOnOutOfMemoryError makes a Java OOM restart the app instead of leaving
+        # it half-alive.
         run: |
           entry=$(grep '^ENTRYPOINT' backend/Dockerfile)
-          for flag in '"-Xms' '"-Xmx' '"-XX:+AlwaysPreTouch"' '"-XX:MaxMetaspaceSize=' '"-XX:+ExitOnOutOfMemoryError"'; do
+          for flag in '"-Xms' '"-Xmx' '"-XX:+AlwaysPreTouch"' '"-XX:MaxMetaspaceSize=' '"-XX:ReservedCodeCacheSize=' '"-XX:MaxDirectMemorySize=' '"-XX:+ExitOnOutOfMemoryError"'; do
             printf '%s' "$entry" | grep -qF -- "$flag" \
               || { echo "::error file=backend/Dockerfile::ENTRYPOINT lacks $flag"; exit 1; }
           done
 
       - name: fly.toml caps glibc malloc arenas
         # DEV-65: untracked native memory (glibc arenas) is the budget row that only fits with this cap;
-        # dropping it silently undoes the memory budget.
+        # dropping it silently undoes the memory budget. Only an [env] entry reaches the process.
         run: |
-          grep -qE '^[[:space:]]*MALLOC_ARENA_MAX[[:space:]]*=' backend/fly.toml \
+          awk '/^\[env\]/{e=1;next} /^\[/{e=0} e && /^[[:space:]]*MALLOC_ARENA_MAX[[:space:]]*=/{ok=1} END{exit !ok}' \
+            backend/fly.toml \
             || { echo "::error file=backend/fly.toml::no MALLOC_ARENA_MAX in [env]"; exit 1; }
+
+      - name: fly.toml declares the memory watchdog switch
+        # DEV-65: the watchdog is off by default, so dropping this line silently removes the safety net.
+        # Only its presence is checked: setting it to "false" is the documented kill switch.
+        run: |
+          awk '/^\[env\]/{e=1;next} /^\[/{e=0} e && /^[[:space:]]*APP_MEMORY_WATCHDOG_ENABLED[[:space:]]*=/{ok=1} END{exit !ok}' \
+            backend/fly.toml \
+            || { echo "::error file=backend/fly.toml::no APP_MEMORY_WATCHDOG_ENABLED in [env]"; exit 1; }
 
       # Not the only secret scanning any more — the repo went public 2026-08-03,
       # which made GitHub's own secret scanning + push protection free, and both

@@ -99,11 +99,16 @@ public class MemoryWatchdog {
 				props.bootGrace());
 	}
 
+	/**
+	 * Cancels the periodic sample without interrupting one in progress: an interrupt would cut short
+	 * the terminator's wait for the Loki batch and lose the {@code memory_watchdog_restart} line. The
+	 * thread is a daemon, so a sample still running never holds the JVM up.
+	 */
 	@PreDestroy
 	void stop() {
 		ScheduledExecutorService running = executor;
 		if (running != null) {
-			running.shutdownNow();
+			running.shutdown();
 		}
 	}
 

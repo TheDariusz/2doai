@@ -329,8 +329,9 @@
   adds <code>MemoryWatchdog</code>. Walked: the overview Observability row, the code map, the
   <code>observability</code> prose and class diagram, the backend terms (memory budget, pressure
   watchdog), a new memory-pressure flow, the runtime note on Fly memory, and the roadmap card and
-  glossary row. Two earlier claims are corrected: a dead scheduler tick does not "become a Fly
-  restart", because Fly's HTTP check only routes traffic. <code>#data</code> and the endpoint list are
+  glossary row. One earlier claim is corrected in two places (the runtime note and the
+  natural-rhythm flow): a dead scheduler tick does not "become a Fly restart", because Fly's HTTP
+  check only routes traffic. <code>#data</code> and the endpoint list are
   unchanged.</p>
   <p class="note">Verified against DEV-64 on 2026-11-27 — a frontend-only fix found in production.
   A browser signed in by the remember-me cookie could still open <code>/login</code>, ask for a code,
@@ -591,7 +592,7 @@ flowchart LR
   of the same liveness that the indicator gives Fly from inside.</p>
   <p class="note">Memory on the Fly machine (DEV-65). The 512 MB machine offers 461 MB, and the JVM
   runs on a measured budget inside it. The heap is a fixed 96 MB claimed at boot
-  (<code>-Xms96m -Xmx96m -XX:+AlwaysPreTouch</code>). Metaspace (136 MB), code cache (48 MB) and direct
+  (<code>-Xms96m -Xmx96m -XX:+AlwaysPreTouch</code>). Metaspace (160 MB, class space included), code cache (48 MB) and direct
   memory (32 MB) have hard ceilings, and <code>MALLOC_ARENA_MAX=2</code> bounds glibc arenas.
   <code>fly.toml</code> adds 512 MB of swap, so a spike turns into slowness rather than a freeze, and
   declares the <code>on-failure</code> restart policy (ten retries). That policy is what restarts the
