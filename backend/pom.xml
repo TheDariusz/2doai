@@ -31,7 +31,7 @@
 		<spring-ai.version>2.1.0</spring-ai.version>
 		<!-- REST Assured is not managed by the Spring Boot 4 BOM. 6.x targets Hamcrest 3 / Groovy 4 /
 		     Java 17+ — aligned with Boot 4's stack (5.x is built for Hamcrest 2). -->
-		<rest-assured.version>6.3.0</rest-assured.version>
+		<rest-assured.version>7.0.0</rest-assured.version>
 		<archunit.version>1.5.1</archunit.version>
 		<!-- loki4j 2.0.x is the line built against Logback 1.5 (what Boot 4.1.2 manages); 2.1.x moves
 		     to Logback 1.6. Bump together with the Logback line. -->
